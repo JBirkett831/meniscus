@@ -166,6 +166,18 @@ impl MeniscusState {
                 };
                 elements.extend(pieces.into_iter().map(MeniscusElement::Shader));
             }
+            // A wire being drawn by hand runs from its drop to the pointer.
+            if let Some(from) = self.input.wiring.and_then(|id| self.page.drop(id)) {
+                let p = self.input.pointer;
+                let curve =
+                    crate::model::Curve::hanging(from.centre, crate::model::Point::new(p.x, p.y));
+                elements.extend(
+                    shaders
+                        .wire(&curve, scale)
+                        .into_iter()
+                        .map(MeniscusElement::Shader),
+                );
+            }
         }
         elements
     }

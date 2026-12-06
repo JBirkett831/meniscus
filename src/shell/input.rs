@@ -14,7 +14,7 @@ use smithay::{
 
 use super::MeniscusState;
 use crate::model::{
-    Region, WindowId,
+    Region, WindowId, WireKind,
     bindings::{Action, Mods},
 };
 
@@ -46,6 +46,8 @@ pub(crate) struct InputState {
     pub pointer: Point<f64, Logical>,
     /// A window being moved with Mod+drag.
     drag: Option<WindowId>,
+    /// A wire being drawn by hand, from this window to the pointer.
+    pub wiring: Option<WindowId>,
     /// Keys whose press was a meniscus shortcut; their release is kept from apps too.
     swallowed: HashSet<u32>,
     /// Pointer buttons currently held down.
@@ -145,6 +147,11 @@ impl MeniscusState {
             self.needs_redraw = true;
             return;
         }
+        if self.input.wiring.is_some() {
+            // The wire being drawn follows the pointer.
+            self.needs_redraw = true;
+            return;
+        }
         self.refresh_pointer_focus(time);
     }
 
@@ -152,7 +159,7 @@ impl MeniscusState {
     /// Needed whenever windows move, appear or vanish under a still pointer,
     /// or clicks would go to whatever was there before.
     pub fn refresh_pointer_focus(&mut self, time: u32) {
-        if self.input.drag.is_some() {
+        if self.input.drag.is_some() || self.input.wiring.is_some() {
             return;
         }
         let Some(pointer) = self.seat.get_pointer() else {
@@ -193,10 +200,41 @@ impl MeniscusState {
             }
             return;
         }
+        // Drawing a wire: letting go over another drop links the two.
+        if let Some(from) = self.input.wiring {
+            if !pressed && button == BTN_LEFT {
+                self.input.wiring = None;
+                self.input.focus_only.remove(&button);
+                if let Some(to) = self.page.window_at(crate::model::Point::new(
+                    self.input.pointer.x,
+                    self.input.pointer.y,
+                )) && self.page.link(from, to, WireKind::Manual)
+                {
+                    tracing::info!(?from, ?to, "wired by hand");
+                }
+                self.needs_redraw = true;
+                self.refresh_pointer_focus(time);
+            }
+            return;
+        }
 
         if pressed && !pointer.is_grabbed() {
             // Windows may have moved or appeared since the pointer last moved.
             self.refresh_pointer_focus(time);
+            // Mod+click on a wire, out on the page, cuts it.
+            if button == BTN_LEFT
+                && self.bindings.modifier_held(self.mods())
+                && self.hit(self.input.pointer).is_none()
+            {
+                let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+                if let Some((a, b)) = self.page.wire_at(p) {
+                    self.page.cut(a, b);
+                    tracing::info!(?a, ?b, "wire cut");
+                    self.needs_redraw = true;
+                }
+                self.input.focus_only.insert(button);
+                return;
+            }
             if let Some(hit) = self.hit(self.input.pointer) {
                 let id = hit.id;
                 if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
@@ -211,7 +249,14 @@ impl MeniscusState {
                     self.page.focus(id);
                     self.sync_focus();
                 }
-                // Clicks on the water, or on a mini view, only focus the drop.
+                // A left press on the water starts drawing a wire (it only
+                // becomes one if released over another drop).
+                if button == BTN_LEFT && hit.region == Region::Water {
+                    self.input.wiring = Some(id);
+                    self.input.focus_only.insert(button);
+                    return;
+                }
+                // Other clicks on the water, or on a mini view, only focus the drop.
                 if hit.surface.is_none() {
                     self.input.focus_only.insert(button);
                     return;
@@ -252,6 +297,7 @@ impl MeniscusState {
         }
         self.input.swallowed.clear();
         self.input.drag = None;
+        self.input.wiring = None;
         self.input.focus_only.clear();
         let buttons: Vec<u32> = self.input.buttons.iter().copied().collect();
         for button in buttons {

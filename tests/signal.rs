@@ -157,3 +157,136 @@ fn closing_or_hiding_a_window_takes_its_wires() {
     client.roundtrip();
     eventually(&meniscus, |s| s.page.signal().wires().is_empty());
 }
+
+// ---- Wires by hand ----
+
+use meniscus::{model::Point, shell::input::BTN_LEFT};
+
+const KEY_LEFTALT: u32 = 56 + 8;
+
+/// Two drops, B moved well to the right of A (with Alt+drag).
+fn two_apart(meniscus: &Headless, client: &mut Client) -> Snapshot {
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    let _b = client.mapped_toplevel();
+    let snap = eventually(meniscus, |s| s.page.windows_bottom_to_top().len() == 2);
+    let c = snap.page.drop(B).unwrap().centre;
+    meniscus.pointer_motion(c.x, c.y);
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(c.x + 500.0, c.y);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    client.roundtrip();
+    client.state.buttons.clear();
+    meniscus.snapshot()
+}
+
+/// A point on a drop's water ring, straight above its middle.
+fn water_of(snap: &Snapshot, id: WindowId) -> Point {
+    let d = snap.page.drop(id).unwrap();
+    let inner = d.inner_half(snap.page.size());
+    Point::new(d.centre.x, d.centre.y - inner.h - d.ring() / 2.0)
+}
+
+fn drag(meniscus: &Headless, from: Point, to: Point) {
+    meniscus.pointer_motion(from.x, from.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+    meniscus.pointer_motion(to.x, to.y);
+    meniscus.pointer_button(BTN_LEFT, false);
+}
+
+#[test]
+fn dragging_from_the_water_to_another_drop_draws_a_wire() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    let to = snap.page.drop(B).unwrap().centre;
+    drag(&meniscus, water_of(&snap, A), to);
+    let snap = meniscus.snapshot();
+    assert_eq!(wires(&snap), vec![(A, B, WireKind::Manual)]);
+    client.roundtrip();
+    assert!(
+        client.state.buttons.is_empty(),
+        "apps saw {:?}",
+        client.state.buttons
+    );
+}
+
+#[test]
+fn letting_go_over_the_page_or_the_same_drop_draws_nothing() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    let a = snap.page.drop(A).unwrap().centre;
+    drag(&meniscus, water_of(&snap, A), Point::new(a.x, 1000.0));
+    drag(&meniscus, water_of(&snap, A), a);
+    // A plain click on the water is still just a click (it focuses).
+    let w = water_of(&snap, A);
+    meniscus.pointer_motion(w.x, w.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = meniscus.snapshot();
+    assert!(wires(&snap).is_empty());
+    assert_eq!(snap.page.focused(), Some(A));
+    client.roundtrip();
+    assert!(client.state.buttons.is_empty());
+}
+
+#[test]
+fn alt_click_on_a_wire_cuts_it() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    drag(
+        &meniscus,
+        water_of(&snap, A),
+        snap.page.drop(B).unwrap().centre,
+    );
+    let snap = meniscus.snapshot();
+    let on = snap.page.wire_paths()[0].curve.at(0.5);
+    assert!(
+        snap.page.window_at(on).is_none(),
+        "the test point must be out on the page"
+    );
+    let before = (snap.page.drop(A), snap.page.drop(B), snap.page.focused());
+
+    // Alt+click away from the wire does nothing.
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.pointer_motion(on.x, on.y - 40.0);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    assert_eq!(wires(&meniscus.snapshot()).len(), 1);
+
+    // Alt+click on it cuts it, and nothing moves or changes focus.
+    meniscus.pointer_motion(on.x, on.y + 3.0);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    let snap = meniscus.snapshot();
+    assert!(wires(&snap).is_empty());
+    assert_eq!(
+        (snap.page.drop(A), snap.page.drop(B), snap.page.focused()),
+        before
+    );
+}
+
+#[test]
+fn losing_focus_mid_wire_draws_nothing() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    let w = water_of(&snap, A);
+    meniscus.pointer_motion(w.x, w.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    let b = snap.page.drop(B).unwrap().centre;
+    meniscus.pointer_motion(b.x, b.y);
+    meniscus.focus_lost();
+    // Back in meniscus: a click on B is an ordinary click.
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = meniscus.snapshot();
+    assert!(wires(&snap).is_empty());
+    assert_eq!(snap.page.focused(), Some(B));
+}
