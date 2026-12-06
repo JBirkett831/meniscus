@@ -68,6 +68,7 @@ fn main() {
         },
     };
     if let Err(err) = result {
+        tracing::error!("meniscus stopped: {err}");
         eprintln!("meniscus: {err}");
         std::process::exit(1);
     }

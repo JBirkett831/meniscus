@@ -53,18 +53,35 @@ to their windows. Each app's drop opens where it was last time (kept in
 
 ## Run on the real screen (testing)
 
-From a spare text console (Ctrl+Alt+F3), log in and run:
+Start it from the login screen. (Not from a text console: on Fedora those are
+drawn by kmscon, which keeps the screen for itself, so meniscus can't have it
+and stops with a message saying so.)
+
+Build it, then add a login-screen entry for this build (once; it points at
+this checkout):
 
 ```
-cargo run --release -- --backend tty kitty
+cargo build --release
+sudo tee /usr/share/wayland-sessions/meniscus-dev.desktop <<EOF
+[Desktop Entry]
+Name=meniscus (dev build)
+Comment=meniscus from $PWD, for testing
+Exec=$PWD/target/release/meniscus --backend tty --session kitty
+Type=Application
+DesktopNames=meniscus
+EOF
 ```
 
-meniscus takes over that console's screen; Plasma keeps running on its own
-console. **Super** is the modifier here (Super+Return, Super+Space, …).
-Super+Shift+E quits back to the text console, and Ctrl+Alt+F1…F12 switch
-consoles at any time. The log goes to `~/.local/state/meniscus/meniscus.log`.
-`MENISCUS_SCALE=2` overrides the scale it picks from the screen's pixel
-density.
+Log out, pick "meniscus (dev build)" at the login screen, and log in. Plasma
+and the other sessions stay in the list, so the next login can pick them.
+Later `cargo build --release` runs are used on the next login without
+touching the entry. To remove it:
+`sudo rm /usr/share/wayland-sessions/meniscus-dev.desktop`.
+
+**Super** is the modifier here (Super+Return, Super+Space, …). Super+Shift+E
+quits back to the login screen. The log goes to
+`~/.local/state/meniscus/meniscus.log`. `MENISCUS_SCALE=2` overrides the
+scale it picks from the screen's pixel density.
 
 As a login session, Safyre's "Safyre (meniscus preview)" entry runs
 `meniscus --backend tty --session`, which also starts X11 apps

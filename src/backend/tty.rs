@@ -1,5 +1,5 @@
-//! The real screen: meniscus as the login session, started from a text
-//! console or a login manager.
+//! The real screen: meniscus as the login session, started from the login
+//! screen.
 //!
 //! libseat (through logind) hands meniscus the screen and input devices and
 //! takes them back on console switches and exit. The first GPU found by udev
@@ -11,9 +11,10 @@
 
 use std::{
     cell::RefCell,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -36,7 +37,7 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{ImportDma, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
-        udev::primary_gpu,
+        udev::{all_gpus, primary_gpu},
     },
     input::pointer::AxisFrame,
     reexports::{
@@ -93,6 +94,43 @@ pub fn vt_for_keysym(keysym: u32) -> Option<i32> {
         .then(|| (keysym - 0x1008_FE00) as i32)
 }
 
+/// The GPU the monitor is plugged into. On Apple Silicon the GPU that draws
+/// (asahi) has no screens at all, the laptop panel hangs off a separate
+/// display device and the Touch Bar off a third, so udev's "primary GPU" is
+/// the wrong pick: choose the device with a connected screen, preferring a
+/// real one over a DSI strip like the Touch Bar.
+fn screen_gpu(seat: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let connected = |gpu: &Path, real_only: bool| {
+        let Some(card) = gpu.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.strip_prefix(card)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|connector| !(real_only && connector.starts_with("DSI")))
+                && std::fs::read_to_string(entry.path().join("status"))
+                    .is_ok_and(|status| status.trim() == "connected")
+        })
+    };
+    let mut gpus = all_gpus(seat)?;
+    // Keep udev's primary first so it wins ties on ordinary PCs.
+    if let Some(primary) = primary_gpu(seat)? {
+        gpus.retain(|gpu| *gpu != primary);
+        gpus.insert(0, primary);
+    }
+    [true, false]
+        .into_iter()
+        .find_map(|real_only| gpus.iter().find(|gpu| connected(gpu, real_only)))
+        .or(gpus.first())
+        .cloned()
+        .ok_or_else(|| "no GPU found".into())
+}
+
 pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop = EventLoop::<MeniscusState>::try_new()?;
     let mut display = Display::<MeniscusState>::new()?;
@@ -101,29 +139,81 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let (mut session, session_notifier) = LibSeatSession::new().map_err(|err| {
         format!(
             "could not get the screen and input devices from the login session ({err}). \
-             Run meniscus from a text console you logged in on (Ctrl+Alt+F3), not from \
-             a terminal inside another desktop or over ssh. libseat's own reasons are \
+             Start meniscus from the login screen (see the README), not from a \
+             terminal inside another desktop or over ssh. libseat's own reasons are \
              in the log."
         )
     })?;
     let seat = session.seat();
-    tracing::info!(seat, "session");
+    tracing::info!(seat, active = session.is_active(), "session");
+
+    // Session events (console switched away / back) arrive on a small loop
+    // of their own, because meniscus has to wait for the first one before
+    // anything else exists: coming from the login screen, the session is
+    // only handed the screen a moment after meniscus starts, and the GPU
+    // can't be set up before then.
+    let session_events = Rc::new(RefCell::new(Vec::new()));
+    let mut session_loop = EventLoop::<()>::try_new()?;
+    {
+        let events = session_events.clone();
+        session_loop
+            .handle()
+            .insert_source(session_notifier, move |event, _, _| {
+                events.borrow_mut().push(event)
+            })?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !session.is_active() && Instant::now() < deadline {
+        session_loop.dispatch(Some(Duration::from_millis(100)), &mut ())?;
+    }
+    // Activation is all those events said so far, and it's handled below.
+    session_events.borrow_mut().clear();
+    if !session.is_active() {
+        return Err(
+            "the login session never handed meniscus the screen (waited 30 s). \
+                    Start meniscus from the login screen; see the README."
+                .into(),
+        );
+    }
+    tracing::info!("session active");
 
     // The GPU and the monitor on it.
-    let gpu = primary_gpu(&seat)?
-        .or_else(|| {
-            smithay::backend::udev::all_gpus(&seat)
-                .ok()?
-                .into_iter()
-                .next()
-        })
-        .ok_or("no GPU found")?;
+    let gpu = screen_gpu(&seat)?;
     tracing::info!(?gpu, "using GPU");
     let fd = session.open(
         &gpu,
         OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
     )?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    // The session being active should have made meniscus the GPU's master.
+    // Without that meniscus can't show anything, and carrying on half set up
+    // leaves the screen in a mess. logind opened this fd and made it master,
+    // so the kernel refuses meniscus asking for master itself even when it
+    // already is; test it the way libdrm's drmIsMaster does instead:
+    // authorising token 0 fails with EACCES only for a non-master. Give a
+    // just-exited greeter a moment to let go.
+    let is_master = || {
+        drm_ffi::auth::auth_magic_token(fd.as_fd(), 0)
+            .err()
+            .is_none_or(|err| err.kind() != std::io::ErrorKind::PermissionDenied)
+    };
+    let mut master = is_master();
+    for _ in 0..50 {
+        if master {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        master = is_master();
+    }
+    if !master {
+        return Err(format!(
+            "could not take over the screen on {} (another program is showing \
+             it, or this device has no screen). Start meniscus from the login \
+             screen; see the README.",
+            gpu.display()
+        )
+        .into());
+    }
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)?;
     let gbm = GbmDevice::new(fd.clone())?;
     // SAFETY: the GBM device was just made from a DRM fd the session gave
@@ -211,6 +301,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let manager = Rc::new(RefCell::new(manager));
     let frame_pending = Rc::new(RefCell::new(false));
     let active = Rc::new(RefCell::new(true));
+    let mut failed_flips: u32 = 0;
 
     // Vblank: the last frame is on screen, so another may be drawn.
     {
@@ -240,15 +331,20 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .handle()
         .insert_source(input, |event, _, state| handle_input(state, event))?;
 
-    // Console switches: hand the devices back and take them again.
-    {
-        let manager = manager.clone();
-        let output = output.clone();
-        let active = active.clone();
-        let mut libinput = libinput.clone();
-        event_loop.handle().insert_source(
-            session_notifier,
-            move |event, _, state| match event {
+    if args.session {
+        state.start_session(false);
+    }
+    if !args.startup.is_empty() {
+        state.spawn(&args.startup);
+    }
+
+    while state.running {
+        event_loop.dispatch(Some(Duration::from_millis(16)), &mut state)?;
+        // Console switches: hand the devices back and take them again.
+        session_loop.dispatch(Some(Duration::ZERO), &mut ())?;
+        let events: Vec<_> = session_events.borrow_mut().drain(..).collect();
+        for event in events {
+            match event {
                 SessionEvent::PauseSession => {
                     tracing::info!("console switched away");
                     *active.borrow_mut() = false;
@@ -269,19 +365,8 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     *active.borrow_mut() = true;
                     state.needs_redraw = true;
                 }
-            },
-        )?;
-    }
-
-    if args.session {
-        state.start_session(false);
-    }
-    if !args.startup.is_empty() {
-        state.spawn(&args.startup);
-    }
-
-    while state.running {
-        event_loop.dispatch(Some(Duration::from_millis(16)), &mut state)?;
+            }
+        }
         state.dispatch(&mut display);
         if !state.running {
             break;
@@ -290,28 +375,57 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         if !ready || !state.needs_redraw {
             continue;
         }
-        let mut guard = renderer.borrow_mut();
-        let renderer: &mut GlesRenderer = &mut guard;
-        let elements = state.render_elements(renderer, scale);
-        let result =
-            output
-                .borrow_mut()
-                .render_frame(renderer, &elements, PAGE, FrameFlags::DEFAULT);
-        match result {
-            Ok(frame) if !frame.is_empty => match output.borrow_mut().queue_frame(()) {
-                Ok(()) => *frame_pending.borrow_mut() = true,
-                Err(err) => tracing::warn!(?err, "could not show the frame"),
-            },
-            Ok(_) => {
-                // Nothing changed on screen; apps may still want frames.
-                state.send_frames();
+        let mut shown = true;
+        {
+            // The renderer is borrowed only for drawing: apps' buffers are
+            // imported through it while the display is dispatched below.
+            let mut guard = renderer.borrow_mut();
+            let renderer: &mut GlesRenderer = &mut guard;
+            let elements = state.render_elements(renderer, scale);
+            let result =
+                output
+                    .borrow_mut()
+                    .render_frame(renderer, &elements, PAGE, FrameFlags::DEFAULT);
+            match result {
+                Ok(frame) if !frame.is_empty => {
+                    // Bind first: a borrow in the match scrutinee would live
+                    // through the arms, and the error arm borrows again.
+                    let queued = output.borrow_mut().queue_frame(());
+                    match queued {
+                        Ok(()) => {
+                            if failed_flips > 0 {
+                                tracing::info!(failed_flips, "the screen took a frame again");
+                                failed_flips = 0;
+                            }
+                            *frame_pending.borrow_mut() = true;
+                        }
+                        Err(err) => {
+                            // Usually "busy" just after the monitor is lit up
+                            // (Apple's display controller takes a moment). The
+                            // frame is lost: redraw all of it shortly.
+                            if failed_flips == 0 {
+                                tracing::warn!(?err, "could not show the frame; retrying");
+                            }
+                            failed_flips += 1;
+                            output.borrow_mut().reset_buffers();
+                            shown = false;
+                        }
+                    }
+                }
+                Ok(_) => {
+                    // Nothing changed on screen; apps may still want frames.
+                    state.send_frames();
+                }
+                Err(err) => tracing::warn!(?err, "rendering failed"),
             }
-            Err(err) => tracing::warn!(?err, "rendering failed"),
+            if state.has_copies() {
+                state.serve_copies(Some(renderer));
+            }
         }
-        if state.has_copies() {
-            state.serve_copies(Some(renderer));
+        state.needs_redraw = !shown || state.is_animating();
+        if !shown {
+            std::thread::sleep(Duration::from_millis(8));
         }
-        state.needs_redraw = state.is_animating();
         state.dispatch(&mut display);
     }
     state.stop_session();

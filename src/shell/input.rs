@@ -241,6 +241,10 @@ impl MeniscusState {
         };
         let delta = pos - self.input.pointer;
         self.input.pointer = pos;
+        // On a real screen we draw the cursor ourselves: every move is a frame.
+        if self.draw_cursor && delta != Point::from((0.0, 0.0)) {
+            self.needs_redraw = true;
+        }
 
         if let Some(id) = self.input.drag {
             self.page.move_by(id, delta.x, delta.y);

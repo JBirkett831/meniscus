@@ -15,10 +15,10 @@
 
 Everything from M1–M4 still applies, including the accepted look and motion. Also:
 
-- **Safety first, as in M1:** nothing replaces the owner's login until Task 9, and Niri stays installed and selectable as "Safyre (Niri)". The hardware backend is first tested from a spare text console (Ctrl+Alt+F3) while Plasma keeps running on its own console. Quitting meniscus (Super+Shift+E) or switching back (Ctrl+Alt+F2/F1) must always work.
+- **Safety first, as in M1:** nothing replaces the owner's login until Task 9, and Niri stays installed and selectable as "Safyre (Niri)". The hardware backend is first tested as a dev-build entry at the login screen ("meniscus (dev build)", see the README), with Plasma and Niri still in the list. Quitting meniscus (Super+Shift+E) must always work. (Not from a text console: Fedora's consoles are kmscon, which keeps the screen.)
 - **Owner steps** (Claude never types passwords or runs `sudo`):
   - Installing packages: `dnf install xdg-desktop-portal-wlr swayidle libdisplay-info-devel`.
-  - The text-console test runs (Task 7).
+  - Installing the dev login entry and the test runs (Task 7).
   - Installing the RPMs and logging in (Task 9).
 - **On the hardware the modifier is Super** (spec §8). Nested it stays Alt.
 - **Decided here (the owner can change any of them):**
@@ -94,13 +94,12 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 - [x] **Step 1:** libseat session; udev for GPUs and monitors (hotplug); DRM/KMS and GBM for each connected monitor (its own `OutputDamageTracker`, VBlank-paced frames); libinput for keyboard, touchpad and mouse, including touchpad scroll and two-finger gestures; VT switching (Ctrl+Alt+F1…F6); keyboard layout from `XKB_DEFAULT_LAYOUT`.
 - [x] **Step 2:** a panic hook and signal handling that hand the devices back to the console on any exit.
-- [ ] **Step 3:** **owner run:** from Ctrl+Alt+F3, log in on the console and run `meniscus --backend tty -- kitty`. Claude reads the log afterwards from a file. Then check:
+- [ ] **Step 3:** **owner run:** install the dev login entry (README), log out, and pick "meniscus (dev build)". Claude reads the log afterwards from a file. Then check:
   - The screen shows.
   - Input works.
   - The touchpad scrolls and resizes.
   - Super shortcuts work.
-  - Switching consoles back to Plasma and back works.
-  - Super+Shift+E returns to the console.
+  - Super+Shift+E returns to the login screen.
   - An external monitor, if one is to hand.
 - [ ] **Step 4:** frame time on the Mac at its native resolution: 10 drops under 4 ms (the spec's risk about shaders on the Asahi GPU).
 - [ ] **Step 5:** gates (the tty backend is built and unit tested in CI; it can't run there), commit.
@@ -158,3 +157,15 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
   - Clicking one that wants the keyboard gives it the keyboard, and clicking a drop takes it back. That second part was a bug the tests found.
   - Exclusive zones are ignored.
   - Checked live with fuzzel. mako can't run nested, because Plasma owns the notification service; it gets checked on the hardware.
+- **Task 7, first owner runs (2026-12-06):**
+  - From Ctrl+Alt+F3 it can't work: Fedora 45's text consoles are kmscon, a program that holds the GPU's master lock, so meniscus couldn't become master. It carried on, failed, and left kmscon unable to get the screen back (garbled consoles until `systemctl restart kmsconvt@ttyN`).
+  - meniscus now stops at once with a message when it can't become the GPU's master.
+  - Testing moved to a dev-build login-screen entry (README).
+- **Task 7, login-screen runs (2026-12-06), fixed one at a time from the log:**
+  - It picked udev's "primary" GPU, which on the Mac is the render-only Asahi GPU. It now picks the card with a connected, non-DSI screen (the Touch Bar is DSI).
+  - It took the GPU before the session was active. It now waits for libseat to say so (up to 30 s).
+  - The master check used SET_MASTER, which the kernel refuses on a logind-opened fd. It now asks the way libdrm's `drmIsMaster` does.
+  - Page flips are busy for ~300 ms after the first modeset: a failed flip now resets the buffers and retries after 8 ms, logged once per streak.
+  - Two "RefCell already borrowed" crashes (renderer and output borrows held too long), fixed.
+  - The pointer was stop-motion: plain pointer motion didn't ask for a redraw, because nested backends use the host's cursor. Fixed; the owner says it is smooth now.
+  - Result: the screen shows, kitty and the half-ring launcher work.
