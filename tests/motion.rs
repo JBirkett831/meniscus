@@ -8,7 +8,7 @@ use meniscus::{
     backend::none::Headless,
     model::{
         WindowId,
-        motion::{CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
+        motion::{BEAD_POP, CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
     },
     shell::input::BTN_LEFT,
 };
@@ -283,6 +283,48 @@ fn putting_away_shrinks_into_the_bead_and_bringing_back_grows() {
     );
     meniscus.set_clock(5_000 + PUT_AWAY as u64 + RESTORE as u64);
     assert!(!meniscus.snapshot().animating);
+}
+
+fn alt_m(meniscus: &Headless) {
+    meniscus.key(56 + 8, true);
+    meniscus.key(50 + 8, true);
+    meniscus.key(50 + 8, false);
+    meniscus.key(56 + 8, false);
+}
+
+#[test]
+fn a_bead_hanging_from_a_returning_drop_appears_after_it() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let a = client.mapped_toplevel();
+    let b = client.mapped_toplevel();
+    let token = client.activation_token(Some(&a.surface));
+    client.activate(&token, &b.surface);
+    eventually(&meniscus, |s| s.page.signal().wires().len() == 1);
+    meniscus.set_clock(5_000);
+    // Put both away: B first (its bead hangs from A), then A.
+    assert_eq!(meniscus.snapshot().page.focused(), Some(B));
+    alt_m(&meniscus);
+    eventually(&meniscus, |s| s.page.is_away(B));
+    alt_m(&meniscus);
+    eventually(&meniscus, |s| s.page.is_away(A));
+    meniscus.set_clock(6_000);
+
+    // Bring A back: B's bead waits until A has grown back, then pops in.
+    let snap = meniscus.snapshot();
+    let bead = snap.page.bead_position(A).unwrap();
+    meniscus.pointer_motion(bead.x, bead.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = eventually(&meniscus, |s| !s.page.is_away(A));
+    assert_eq!(snap.page.bead_anchor(B), Some(A));
+    assert_eq!(snap.appearing, vec![(B, 6_000 + RESTORE as u64)]);
+    meniscus.set_clock(6_000 + RESTORE as u64 + BEAD_POP as u64);
+    let snap = meniscus.snapshot();
+    assert!(snap.appearing.is_empty());
+    assert!(!snap.animating);
 }
 
 use wayland_client::Proxy;

@@ -433,6 +433,14 @@ impl Page {
         ))
     }
 
+    /// The drop a bead hangs from (the one its bead sits beside), if any.
+    pub fn bead_anchor(&self, id: WindowId) -> Option<WindowId> {
+        if !self.is_away(id) {
+            return None;
+        }
+        self.signal.partners(id).find(|&p| self.index(p).is_some())
+    }
+
     /// The bead under a point.
     pub fn bead_at(&self, p: Point) -> Option<WindowId> {
         self.away.iter().rev().map(|e| e.id).find(|&id| {

@@ -296,8 +296,9 @@ impl DropShaders {
     }
 
     /// A bead centred on `at`.
-    pub fn bead(&self, at: crate::model::Point, scale: f64) -> PixelShaderElement {
-        let r = crate::model::BEAD_SIZE / 2.0;
+    /// A bead centred on `at`, `size` times its usual size (for popping in).
+    pub fn bead(&self, at: crate::model::Point, size: f64, scale: f64) -> PixelShaderElement {
+        let r = (crate::model::BEAD_SIZE / 2.0 * size).max(0.01);
         let reach = (r * 2.2).ceil();
         let x0 = (at.x - reach).floor();
         let y0 = (at.y - reach).floor();

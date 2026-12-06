@@ -44,6 +44,8 @@ pub struct Snapshot {
     /// Drops in motion, and how many closed drops are still drying away.
     pub motions: Vec<(WindowId, crate::model::motion::MotionKind)>,
     pub ghosts: usize,
+    /// Beads waiting to appear or popping in, with when they start (ms).
+    pub appearing: Vec<(WindowId, u64)>,
     pub animating: bool,
 }
 
@@ -248,6 +250,11 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                     m
                 },
                 ghosts: state.ghosts.len(),
+                appearing: {
+                    let mut a: Vec<_> = state.appearing.iter().map(|(k, v)| (*k, *v)).collect();
+                    a.sort();
+                    a
+                },
                 animating: state.is_animating(),
             });
         }

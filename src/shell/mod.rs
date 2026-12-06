@@ -122,6 +122,8 @@ pub struct MeniscusState {
     /// Drops in motion, and closed drops still drying away.
     pub motions: HashMap<WindowId, crate::model::motion::Motion>,
     pub ghosts: Vec<motion::Ghost>,
+    /// Beads waiting to appear (or popping in): when they start (ms).
+    pub appearing: HashMap<WindowId, u64>,
     pub(crate) motion_enabled: bool,
     /// Set by tests to drive the motion clock by hand.
     pub(crate) fake_now: Option<u64>,
@@ -224,6 +226,7 @@ impl MeniscusState {
             memory: memory::MemoryState::default(),
             motions: HashMap::new(),
             ghosts: Vec::new(),
+            appearing: HashMap::new(),
             motion_enabled: motion::enabled_from_env(),
             fake_now: None,
             just_shown: Vec::new(),

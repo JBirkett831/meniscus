@@ -92,6 +92,14 @@ pub const PUT_AWAY: f64 = 320.0;
 pub const PUT_AWAY_FADE: f64 = 140.0;
 pub const RESTORE: f64 = 340.0;
 pub const RESTORE_FOCUS: f64 = 140.0;
+/// A bead appearing (after the drop it hangs from has come back) pops in.
+pub const BEAD_POP: f64 = 220.0;
+
+/// A popping bead's size, as a share of a bead, `ms` after it starts
+/// appearing: 0 → a little over 1 → 1.
+pub fn bead_pop(ms: f64) -> f64 {
+    overshoot(phase(ms, 0.0, BEAD_POP)).max(0.0)
+}
 
 /// A Fall that gets its wire this soon after starting becomes a Travel.
 pub const BECOMES_TRAVEL: f64 = 300.0;
@@ -471,5 +479,12 @@ mod tests {
         assert_eq!(first.drop.centre, bead);
         assert_eq!(first.app, 0.0);
         assert!(back.look(drop(), PAGE, RESTORE as u64).is_rest(&drop()));
+    }
+
+    #[test]
+    fn a_bead_pops_in() {
+        assert_eq!(bead_pop(0.0), 0.0);
+        assert_eq!(bead_pop(BEAD_POP), 1.0);
+        assert!((0..=22).map(|i| bead_pop(i as f64 * 10.0)).any(|s| s > 1.0));
     }
 }

@@ -191,11 +191,12 @@ impl MeniscusState {
         // Then beads.
         if let Some(shaders) = &shaders {
             for id in self.page.beads() {
-                if self.going_away(id) {
-                    continue; // still shrinking into it
+                let size = self.bead_size(id);
+                if self.going_away(id) || size <= 0.0 {
+                    continue; // still shrinking into it, or not here yet
                 }
                 if let Some(at) = self.page.bead_position(id) {
-                    elements.push(MeniscusElement::Shader(shaders.bead(at, scale)));
+                    elements.push(MeniscusElement::Shader(shaders.bead(at, size, scale)));
                 }
             }
         }
@@ -295,6 +296,10 @@ impl MeniscusState {
             self.wire_cache
                 .retain(|k, _| paths.iter().any(|p| (p.a, p.b) == *k));
             for path in paths {
+                // A bead that hasn't appeared yet has no wire yet either.
+                if self.bead_size(path.a) <= 0.0 || self.bead_size(path.b) <= 0.0 {
+                    continue;
+                }
                 let key = (path.curve, scale.to_bits());
                 let pieces = match self.wire_cache.get(&(path.a, path.b)) {
                     Some((k, e)) if *k == key => e.clone(),

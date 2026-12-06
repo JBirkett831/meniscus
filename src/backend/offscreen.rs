@@ -274,7 +274,7 @@ pub fn scene_elements(
     let mut out = Vec::new();
     for id in model.beads() {
         if let Some(at) = model.bead_position(id) {
-            out.push(MeniscusElement::Shader(shaders.bead(at, scale)));
+            out.push(MeniscusElement::Shader(shaders.bead(at, 1.0, scale)));
         }
     }
     let moving = links

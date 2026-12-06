@@ -4,7 +4,7 @@
 use super::MeniscusState;
 use crate::model::{
     Drop, WindowId,
-    motion::{BECOMES_TRAVEL, Motion, MotionKind},
+    motion::{BEAD_POP, BECOMES_TRAVEL, Motion, MotionKind, RESTORE, bead_pop},
 };
 
 /// A drop that has left the page but is still on its way out: a closed
@@ -117,7 +117,8 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
-    /// `id` was just brought back from its bead at `from`: it grows back.
+    /// `id` was just brought back from its bead at `from`: it grows back,
+    /// and only then do the beads that hang from it appear.
     pub(crate) fn start_restore(&mut self, id: WindowId, from: Option<crate::model::Point>) {
         self.ghosts.retain(|g| g.window != Some(id));
         let (true, Some(from)) = (self.motion_enabled, from) else {
@@ -126,7 +127,29 @@ impl MeniscusState {
         let now = self.motion_now();
         self.motions
             .insert(id, Motion::new(MotionKind::Restore { from }, now));
+        let after = now + RESTORE as u64;
+        for bead in self.page.beads() {
+            if self.page.bead_anchor(bead) == Some(id) {
+                self.appearing.insert(bead, after);
+            }
+        }
         self.needs_redraw = true;
+    }
+
+    /// How big bead `id` is drawn now: 0 while it waits to appear, then
+    /// popping in, else 1.
+    pub fn bead_size(&self, id: WindowId) -> f64 {
+        match self.appearing.get(&id) {
+            Some(&start) => {
+                let now = self.motion_now();
+                if now < start {
+                    0.0
+                } else {
+                    bead_pop((now - start) as f64)
+                }
+            }
+            None => 1.0,
+        }
     }
 
     /// Whether `id` is still shrinking into its bead (so the bead itself
@@ -140,12 +163,14 @@ impl MeniscusState {
         let now = self.motion_now();
         self.motions.retain(|_, m| !m.finished(now));
         self.ghosts.retain(|g| !g.motion.finished(now));
+        self.appearing
+            .retain(|_, start| (now as f64) < *start as f64 + BEAD_POP);
         if self.is_animating() {
             self.needs_redraw = true;
         }
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.motions.is_empty() || !self.ghosts.is_empty()
+        !self.motions.is_empty() || !self.ghosts.is_empty() || !self.appearing.is_empty()
     }
 }
