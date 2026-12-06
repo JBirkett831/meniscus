@@ -27,6 +27,9 @@ use crate::model::{Size, drop::Drop};
 pub const SHADOW_OFFSET: f64 = 6.0;
 pub const SHADOW_BLUR: f64 = 18.0;
 const SHADOW_MARGIN: f64 = SHADOW_OFFSET + SHADOW_BLUR;
+/// How wide the app's soft edge is, in ring widths. Matches FEATHER in
+/// shaders/common.glsl.
+const FEATHER: f64 = 0.6;
 
 smithay::backend::renderer::element::render_elements! {
     /// Everything meniscus draws.
@@ -93,6 +96,7 @@ impl DropShaders {
                 UniformName::new("half_size", UniformType::_2f),
                 UniformName::new("n", UniformType::_1f),
                 UniformName::new("px", UniformType::_1f),
+                UniformName::new("feather", UniformType::_1f),
             ],
         )?;
         let shaders = DropShaders {
@@ -171,6 +175,7 @@ struct Clip {
     centre: (f64, f64),
     half: (f64, f64),
     n: f64,
+    feather: f64,
     scale: f64,
 }
 
@@ -200,6 +205,7 @@ impl ClippedSurface {
                 centre: (drop.centre.x, drop.centre.y),
                 half: (half.w, half.h),
                 n: drop.exponent(page),
+                feather: drop.ring() * FEATHER,
                 scale,
             },
         }
@@ -239,6 +245,7 @@ impl ClippedSurface {
             ),
             Uniform::new("n", self.clip.n as f32),
             Uniform::new("px", (1.0 / s) as f32),
+            Uniform::new("feather", self.clip.feather as f32),
         ])
     }
 }

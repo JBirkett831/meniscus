@@ -29,6 +29,8 @@ uniform mat3 to_drop;
 uniform vec2 half_size;
 uniform float n;
 uniform float px;
+// Width of the soft edge (see app_fade in common.glsl; keep them in step).
+uniform float feather;
 
 float shape_distance(vec2 p) {
     vec2 q = max(abs(p) / half_size, vec2(1e-4));
@@ -48,7 +50,8 @@ void main() {
 #endif
 
     vec2 p = (to_drop * vec3(v_coords, 1.0)).xy;
-    color *= clamp(0.5 - shape_distance(p) / px, 0.0, 1.0);
+    float f = max(feather, px);
+    color *= 1.0 - smoothstep(-f, 0.0, shape_distance(p));
 
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)

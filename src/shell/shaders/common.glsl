@@ -25,6 +25,11 @@ uniform float n;
 uniform float px;
 uniform vec2 offset;
 
+// The app's soft edge: FEATHER ring widths wide, reaching FEATHER_OUT of
+// that out past the app's shape.
+#define FEATHER 0.6
+#define FEATHER_OUT 0.0
+
 vec2 pos() {
     return (v_coords - 0.5) * area - offset;
 }
@@ -53,6 +58,19 @@ float app_distance(vec2 p) {
 // 1.0 over the app, 0.0 outside it, with a one-pixel soft edge.
 float in_content(vec2 p) {
     return clamp(0.5 - app_distance(p) / px, 0.0, 1.0);
+}
+
+// Width of the water ring.
+float ring_width() {
+    return max(min(outline.x - content.x, outline.y - content.y), 2.0 * px);
+}
+
+// How much of the app shows: it fades into the water over a band at its
+// edge, ending exactly at its shape (past that there may be no pixels), so there is no line
+// where the app stops. Must match clip.frag.
+float app_fade(vec2 p) {
+    float f = max(ring_width() * FEATHER, px);
+    return 1.0 - smoothstep(-f, f * FEATHER_OUT, app_distance(p));
 }
 
 vec4 finish(vec4 premultiplied) {
