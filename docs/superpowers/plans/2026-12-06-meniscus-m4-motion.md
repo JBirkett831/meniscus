@@ -104,6 +104,17 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
 
 2026-12-06: Tasks 1–3 done and pushed. Task 4 (the owner's live run) is next.
 
+- **Owner's first live run:** Fall worked, but Firefox started from kitty didn't travel.
+  A command typed in a shell passes no activation token, so no wire was made. Fixed
+  in 372705e:
+  - A new window with no token is now wired to the window whose app is its nearest
+    ancestor process. The process id comes from the kernel and the parents from
+    `/proc`.
+  - Opened drops now land beside their opener instead of on top of it, shrinking to
+    fit (to no less than 30%), so the wire and the Travel can be seen. This is a new
+    placement rule the owner hasn't seen yet.
+  - The test harness had a timing race that motion exposed. Simulated input now
+    waits until meniscus has handled it.
 - **Film strips** in `docs/screenshots/m4/` (fall, travel, close), made with
   `meniscus --backend offscreen --scene fall --at MS` at several moments.
 - **Found by a test:** the Fall's ripple outlasted the Fall (910 ms against 720 ms),
