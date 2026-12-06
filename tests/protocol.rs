@@ -511,3 +511,17 @@ fn a_big_app_is_capped_and_asked_to_shrink_not_followed() {
     let asked = *client.state.configure_sizes.last().expect("a size request");
     assert_eq!(asked, (content.w.round() as i32, content.h.round() as i32));
 }
+
+#[test]
+fn a_new_app_is_offered_a_sensible_size_instead_of_guessing() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _t = client.unmapped_toplevel();
+    let want = meniscus::model::Page::new(meniscus::model::Size::new(SIZE.0 as f64, SIZE.1 as f64))
+        .new_app_size();
+    assert_eq!(
+        client.state.configure_sizes.first(),
+        Some(&(want.w as i32, want.h as i32)),
+        "the first configure must carry a size"
+    );
+}

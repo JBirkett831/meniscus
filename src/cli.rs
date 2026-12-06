@@ -12,7 +12,8 @@ pub enum BackendKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub backend: BackendKind,
-    /// A command to start once meniscus is running, given after `--`.
+    /// A command to start once meniscus is running: everything from the first
+    /// word that isn't an option, or everything after `--`.
     pub startup: Vec<String>,
     /// Offscreen only: which scene, where to save it, at what scale, and how
     /// many frames to time instead of saving.
@@ -72,6 +73,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 )
             }
             "-h" | "--help" => return Err(usage()),
+            // The first word that isn't an option starts the command, so
+            // `meniscus kitty` works as well as `meniscus -- kitty`.
+            other if !other.starts_with('-') => {
+                startup.push(arg);
+                startup.extend(iter);
+                break;
+            }
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
     }
@@ -87,7 +95,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
 }
 
 pub fn usage() -> String {
-    "usage: meniscus [--backend winit] [-- <command to start>]\n       \
+    "usage: meniscus [--backend winit] [[--] <command to start>]\n       \
      meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES]\n       \
      meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
         .into()
@@ -143,5 +151,14 @@ mod tests {
         assert!(p(&["--backend", "drm"]).is_err());
         assert!(p(&["--backend"]).is_err());
         assert!(p(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn a_bare_command_needs_no_double_dash() {
+        let args = parse(["kitty", "--hold"].map(String::from)).unwrap();
+        assert_eq!(args.startup, vec!["kitty", "--hold"]);
+        let args = parse(["--backend", "winit", "kitty"].map(String::from)).unwrap();
+        assert_eq!(args.startup, vec!["kitty"]);
+        assert!(parse(["--nope"].map(String::from)).is_err());
     }
 }

@@ -209,7 +209,7 @@ impl XdgShellHandler for MeniscusState {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let window = Window::new_wayland_window(surface);
-        Self::configure_new_toplevel(&window);
+        self.configure_new_toplevel(&window);
         self.unmapped.push(window);
     }
 

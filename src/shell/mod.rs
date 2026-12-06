@@ -225,6 +225,7 @@ impl MeniscusState {
     /// The backend's drawing area changed: `physical` pixels at `scale`
     /// (2.0 on a HiDPI screen). The page is measured in logical pixels.
     pub fn set_output_mode(&mut self, (w, h): (i32, i32), scale: f64) {
+        tracing::debug!(w, h, scale, "output mode");
         let mode = OutputMode {
             size: (w, h).into(),
             refresh: 60_000,
@@ -584,9 +585,11 @@ impl MeniscusState {
     }
 
     /// Ask a new toplevel to draw without its own title bar.
-    fn configure_new_toplevel(window: &Window) {
+    fn configure_new_toplevel(&self, window: &Window) {
+        let size = self.page.new_app_size();
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|s| {
+                s.size = Some((size.w as i32, size.h as i32).into());
                 s.decoration_mode = Some(
                     smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode::ServerSide,
                 );
