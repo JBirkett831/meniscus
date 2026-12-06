@@ -66,7 +66,8 @@ impl MeniscusState {
         let first = !self.memory.app_ids.values().any(|a| *a == app_id);
         self.memory.app_ids.insert(id, app_id.clone());
         if first && let Some(drop) = self.memory.memory.recall(&app_id, &self.page) {
-            self.page.place(id, drop);
+            // Where it was, or the nearest free spot: never over another drop.
+            self.page.place_free(id, drop);
             self.memory.recalled.insert(id);
             self.needs_redraw = true;
         }

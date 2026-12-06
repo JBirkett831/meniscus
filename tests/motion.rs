@@ -216,3 +216,31 @@ fn with_motion_off_nothing_moves_but_opened_drops_still_land_beside() {
 }
 
 use wayland_client::Proxy;
+
+#[test]
+fn windows_open_without_overlapping() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    let _b = client.mapped_toplevel();
+    let _c = client.mapped_toplevel();
+    // And one opened by A, which goes beside A in free space.
+    let token = client.activation_token(Some(&a.surface));
+    let d = client.unmapped_toplevel();
+    client.activate(&token, &d.surface);
+    client.attach_buffer(&d.surface, WIN_W, WIN_H);
+    let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 4);
+    let page = snap.page.size();
+    let boxes: Vec<_> = snap
+        .page
+        .windows_bottom_to_top()
+        .iter()
+        .map(|&id| snap.page.drop(id).unwrap().bounds(page))
+        .collect();
+    for (i, (p, s)) in boxes.iter().enumerate() {
+        for (q, t) in &boxes[i + 1..] {
+            let overlap = p.x < q.x + t.w && q.x < p.x + s.w && p.y < q.y + t.h && q.y < p.y + s.h;
+            assert!(!overlap, "{boxes:?}");
+        }
+    }
+}

@@ -253,12 +253,23 @@ fn a_click_goes_to_a_window_that_appeared_under_a_still_pointer() {
     let _seat = client.bind_seat();
     let a = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 1);
-    let a_centre = snap.page.drop(snap.page.focused().unwrap()).unwrap().centre;
+    let a_id = snap.page.focused().unwrap();
+    let a_centre = snap.page.drop(a_id).unwrap().centre;
 
-    // Rest the pointer where the second window will appear (it cascades by 32 px).
-    meniscus.pointer_motion(a_centre.x + 32.0, a_centre.y + 32.0);
+    // A gets the pointer while it's under it. Then A moves off to the left,
+    // so the next window opens in the free middle, under the resting pointer.
+    meniscus.pointer_motion(a_centre.x, a_centre.y);
     client.roundtrip();
     assert_eq!(client.state.pointer_focus, Some(a.surface.id()));
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(a_centre.x - 600.0, a_centre.y);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    // Rest the pointer where the second window will appear (the middle).
+    meniscus.pointer_motion(a_centre.x, a_centre.y);
+    client.roundtrip();
+    client.state.buttons.clear();
 
     let b = client.mapped_toplevel();
     eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 2);

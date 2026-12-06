@@ -19,8 +19,13 @@ pub use signal::{Curve, Signal, Wire, WireKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
-/// How far each new drop is nudged when its spot is already taken.
-pub const CASCADE_STEP: f64 = 32.0;
+/// New drops keep at least this much page between their outline's box and
+/// any other drop's (and the page edge).
+pub const PLACE_GAP: f64 = 24.0;
+/// Placing searches spots this far apart.
+const PLACE_STEP: f64 = 24.0;
+/// A new drop shrinks to find free space, but never below this share.
+pub const PLACE_MIN_SCALE: f64 = 0.3;
 /// How much of a drop must always stay on the page when it is dragged.
 pub const MIN_VISIBLE: f64 = 48.0;
 /// A new drop is at most this share of the page in each direction.
@@ -40,8 +45,6 @@ pub const BEAD_MARGIN: f64 = 24.0;
 pub const BEAD_MIN_OUT: f64 = 40.0;
 /// A drop opened by another lands this far beside it (between rims).
 pub const BESIDE_GAP: f64 = 96.0;
-/// ...shrinking to fit there, but never below this share of its size.
-pub const BESIDE_MIN_SCALE: f64 = 0.3;
 /// One scroll notch changes a drop's size by this factor.
 pub const NOTCH_FACTOR: f64 = 1.08;
 
@@ -113,9 +116,10 @@ impl Page {
         }
     }
 
-    /// Add a drop for a window whose app wants `app_size`. It is centred on
-    /// the page (nudged if that spot is taken), at most `NEW_DROP_MAX` of the
-    /// page, on top and focused. Adding a known id is ignored.
+    /// Add a drop for a window whose app wants `app_size`, at most
+    /// `NEW_DROP_MAX` of the page, on top and focused. It goes in free space
+    /// nearest the middle of the page, never over another drop (shrinking if
+    /// it must, see `find_free`). Adding a known id is ignored.
     pub fn add(&mut self, id: WindowId, app_size: Size) {
         if self.index(id).is_some() || self.is_away(id) {
             return;
@@ -126,18 +130,96 @@ impl Page {
             .min(self.size.h * NEW_DROP_MAX / h)
             .min(1.0);
         let content = Size::new(w * fit, h * fit);
-        let mut centre = Point::new(self.size.w / 2.0, self.size.h / 2.0);
-        while self.stack.iter().any(|e| e.drop.centre == centre) {
-            centre = Point::new(centre.x + CASCADE_STEP, centre.y + CASCADE_STEP);
-        }
-        let mut drop = Drop::new(centre, content);
-        drop.centre = self.clamp(drop);
+        let middle = Point::new(self.size.w / 2.0, self.size.h / 2.0);
+        let drop = self.find_free(id, Drop::new(middle, content), |_| vec![middle]);
         self.stack.push(Entry {
             id,
             drop,
             before_puddle: None,
         });
         self.focused = Some(id);
+    }
+
+    /// Where `drop` (keeping its aspect) can go without touching any drop but
+    /// `id`'s own, with `PLACE_GAP` around it and fully on the page. Tries the
+    /// spots `prefer` gives (for the drop's outline half-size) in order, then
+    /// the nearest free spot to the first of them. If nothing is free it
+    /// shrinks in steps (to `PLACE_MIN_SCALE`) and looks again; if still
+    /// nothing, it stays at its first preferred spot.
+    pub fn find_free(&self, id: WindowId, drop: Drop, prefer: impl Fn(Size) -> Vec<Point>) -> Drop {
+        let page = self.size;
+        let others: Vec<(Point, Size)> = self
+            .stack
+            .iter()
+            .filter(|e| e.id != id)
+            .map(|e| e.drop.bounds(page))
+            .collect();
+        let free = |d: &Drop| {
+            let (o, s) = d.bounds(page);
+            let (x0, y0, x1, y1) = (o.x, o.y, o.x + s.w, o.y + s.h);
+            if x0 < PLACE_GAP
+                || y0 < PLACE_GAP
+                || x1 > page.w - PLACE_GAP
+                || y1 > page.h - PLACE_GAP
+            {
+                return false;
+            }
+            others.iter().all(|(oo, os)| {
+                x1 + PLACE_GAP <= oo.x
+                    || oo.x + os.w + PLACE_GAP <= x0
+                    || y1 + PLACE_GAP <= oo.y
+                    || oo.y + os.h + PLACE_GAP <= y0
+            })
+        };
+        let mut scale = 1.0;
+        while scale >= PLACE_MIN_SCALE - 1e-9 {
+            let sized = if scale < 1.0 {
+                drop.scaled(scale, page)
+            } else {
+                drop
+            };
+            let half = sized.outline_half(page);
+            let wanted = prefer(half);
+            let at = |c: Point| Drop::new(c, sized.content);
+            if let Some(d) = wanted.iter().map(|&c| at(c)).find(|d| free(d)) {
+                return d;
+            }
+            if let Some(&target) = wanted.first() {
+                let mut spots = Vec::new();
+                let mut y = PLACE_GAP + half.h;
+                while y <= page.h - PLACE_GAP - half.h {
+                    let mut x = PLACE_GAP + half.w;
+                    while x <= page.w - PLACE_GAP - half.w {
+                        spots.push(Point::new(x, y));
+                        x += PLACE_STEP;
+                    }
+                    y += PLACE_STEP;
+                }
+                let dist = |p: &Point| (p.x - target.x).powi(2) + (p.y - target.y).powi(2);
+                spots.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+                if let Some(d) = spots.into_iter().map(at).find(|d| free(d)) {
+                    return d;
+                }
+            }
+            scale *= 0.85;
+        }
+        let mut d = Drop::new(
+            prefer(drop.outline_half(page))
+                .first()
+                .copied()
+                .unwrap_or(drop.centre),
+            drop.content,
+        );
+        d.centre = self.clamp(d);
+        d
+    }
+
+    /// Put a window's drop near `drop` (its remembered spot) in free space:
+    /// on top, focused. Like `place`, but never over another drop.
+    pub fn place_free(&mut self, id: WindowId, drop: Drop) {
+        let want = drop.centre;
+        let found = self.find_free(id, drop, |_| vec![want]);
+        self.place(id, found);
     }
 
     /// Put a window's drop exactly here (on top, focused), or move an existing
@@ -198,10 +280,9 @@ impl Page {
             .map(|(id, _, _)| id)
     }
 
-    /// Move `id` beside `opener` so the wire between them shows: to the
-    /// right if it fits on the page, else left, below or above. If it fits
-    /// on no side, it shrinks (to no less than `BESIDE_MIN_SCALE`) to fit the
-    /// roomiest side; failing that it goes to the roomiest side anyway.
+    /// Move `id` beside `opener` so the wire between them shows: right,
+    /// left, below or above it, in free space (see `find_free`: never over
+    /// another drop, shrinking if it must).
     pub fn place_beside(&mut self, id: WindowId, opener: WindowId) -> bool {
         let (Some(i), Some(o)) = (self.index(id), self.drop(opener)) else {
             return false;
@@ -209,48 +290,15 @@ impl Page {
         let page = self.size;
         let oh = o.outline_half(page);
         let c = o.centre;
-        // The room on each side: right, left, below, above.
-        let rooms = [
-            (page.w - (c.x + oh.w + BESIDE_GAP), page.h),
-            (c.x - oh.w - BESIDE_GAP, page.h),
-            (page.w, page.h - (c.y + oh.h + BESIDE_GAP)),
-            (page.w, c.y - oh.h - BESIDE_GAP),
-        ];
-        // Where the centre of a drop of half-size `dh` goes on that side.
-        let spot = |side: usize, dh: Size| match side {
-            0 => Point::new(c.x + oh.w + BESIDE_GAP + dh.w, c.y),
-            1 => Point::new(c.x - oh.w - BESIDE_GAP - dh.w, c.y),
-            2 => Point::new(c.x, c.y + oh.h + BESIDE_GAP + dh.h),
-            _ => Point::new(c.x, c.y - oh.h - BESIDE_GAP - dh.h),
-        };
-        let d = self.stack[i].drop;
-        let dh = d.outline_half(page);
-        // How far the drop must shrink to fit each side (1 = it fits as is).
-        let fits: Vec<f64> = rooms
-            .iter()
-            .map(|r| (r.0 / (2.0 * dh.w)).min(r.1 / (2.0 * dh.h)).clamp(0.0, 1.0))
-            .collect();
-        let (best_side, best_fit) = fits
-            .iter()
-            .copied()
-            .enumerate()
-            .find(|(_, f)| *f >= 1.0)
-            .or_else(|| {
-                fits.iter()
-                    .copied()
-                    .enumerate()
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-            })
-            .unwrap_or((0, 1.0));
-        let mut moved = d;
-        if (BESIDE_MIN_SCALE..1.0).contains(&best_fit) {
-            // The ring doesn't shrink with the content, so leave a margin.
-            moved = d.scaled(best_fit * 0.95, page);
-        }
-        let mdh = moved.outline_half(page);
-        moved.centre = spot(best_side, mdh);
-        self.stack[i].drop.content = moved.content;
-        self.stack[i].drop.centre = self.clamp(moved);
+        let found = self.find_free(id, self.stack[i].drop, |dh| {
+            vec![
+                Point::new(c.x + oh.w + BESIDE_GAP + dh.w, c.y),
+                Point::new(c.x - oh.w - BESIDE_GAP - dh.w, c.y),
+                Point::new(c.x, c.y + oh.h + BESIDE_GAP + dh.h),
+                Point::new(c.x, c.y - oh.h - BESIDE_GAP - dh.h),
+            ]
+        });
+        self.stack[i].drop = found;
         true
     }
 
@@ -551,15 +599,67 @@ mod tests {
         assert!(close(c.w, 600.0) && close(c.h, 300.0), "{c:?}");
     }
 
+    /// No two drops' boxes (outline bounds plus the gap) touch.
+    fn apart(page: &Page) -> bool {
+        let ids = page.windows_bottom_to_top();
+        let boxes: Vec<_> = ids
+            .iter()
+            .map(|&i| page.drop(i).unwrap().bounds(page.size()))
+            .collect();
+        for i in 0..boxes.len() {
+            for j in i + 1..boxes.len() {
+                let ((a, sa), (b, sb)) = (boxes[i], boxes[j]);
+                let overlap =
+                    a.x < b.x + sb.w && b.x < a.x + sa.w && a.y < b.y + sb.h && b.y < a.y + sa.h;
+                if overlap {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     #[test]
-    fn new_drops_cascade_when_the_spot_is_taken() {
+    fn new_drops_never_open_over_each_other() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
-        page.add(WindowId(2), WIN);
-        page.add(WindowId(3), WIN);
-        assert_eq!(centre(&page, WindowId(2)), Point::new(532.0, 432.0));
-        assert_eq!(centre(&page, WindowId(3)), Point::new(564.0, 464.0));
-        assert_eq!(page.focused(), Some(WindowId(3)));
+        assert_eq!(
+            centre(&page, WindowId(1)),
+            Point::new(500.0, 400.0),
+            "the first in the middle"
+        );
+        for id in 2..=6 {
+            page.add(WindowId(id), WIN);
+            assert!(apart(&page), "drop {id} overlaps");
+        }
+        assert_eq!(page.focused(), Some(WindowId(6)));
+        // The second goes as near the middle as it can.
+        let d = |id| page.drop(WindowId(id)).unwrap();
+        let near = (d(2).centre.x - 500.0)
+            .abs()
+            .max((d(2).centre.y - 400.0).abs());
+        assert!(near < 260.0, "{:?}", d(2).centre);
+    }
+
+    #[test]
+    fn a_full_page_shrinks_new_drops_to_fit() {
+        let mut page = Page::new(PAGE);
+        let big = Size::new(420.0, 270.0);
+        page.add(WindowId(1), big);
+        page.add(WindowId(2), big);
+        assert!(apart(&page));
+        assert!(content(&page, WindowId(2)).w < 420.0, "shrunk to fit");
+        assert!(content(&page, WindowId(2)).w >= 420.0 * PLACE_MIN_SCALE - 1e-6);
+    }
+
+    #[test]
+    fn a_remembered_spot_is_kept_if_free_else_the_nearest_free_one() {
+        let mut page = Page::new(PAGE);
+        page.place_free(WindowId(1), Drop::new(Point::new(300.0, 300.0), WIN));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(300.0, 300.0));
+        page.place_free(WindowId(2), Drop::new(Point::new(300.0, 300.0), WIN));
+        assert!(apart(&page));
+        assert_eq!(content(&page, WindowId(2)), WIN, "room nearby: same size");
     }
 
     #[test]
@@ -659,9 +759,10 @@ mod tests {
 
     #[test]
     fn the_topmost_drop_wins() {
+        // New drops don't overlap, but moved ones can: place two on top.
         let mut page = Page::new(PAGE);
-        page.add(WindowId(1), WIN);
-        page.add(WindowId(2), WIN);
+        page.place(WindowId(1), Drop::new(Point::new(500.0, 400.0), WIN));
+        page.place(WindowId(2), Drop::new(Point::new(532.0, 432.0), WIN));
         assert_eq!(page.window_at(Point::new(520.0, 420.0)), Some(WindowId(2)));
         page.raise(WindowId(1));
         assert_eq!(page.window_at(Point::new(520.0, 420.0)), Some(WindowId(1)));
@@ -908,7 +1009,7 @@ mod tests {
         );
         let dh = d.outline_half(PAGE);
         assert!(
-            d.content.w < 480.0 && d.content.w >= 480.0 * BESIDE_MIN_SCALE * 0.9,
+            d.content.w < 480.0 && d.content.w >= 480.0 * PLACE_MIN_SCALE * 0.9,
             "{:?}",
             d.content
         );
