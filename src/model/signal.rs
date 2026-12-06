@@ -137,6 +137,31 @@ impl Curve {
         best
     }
 
+    /// The part of the curve between `t0` and `t1`, as a curve of its own.
+    pub fn piece(&self, t0: f64, t1: f64) -> Curve {
+        let from = self.at(t0);
+        let to = self.at(t1);
+        // Tangent at t0, scaled to the piece: control = B(t0) + (t1 - t0) B'(t0) / 2.
+        let d = |a: f64, c: f64, b: f64| 2.0 * (1.0 - t0) * (c - a) + 2.0 * t0 * (b - c);
+        let h = (t1 - t0) / 2.0;
+        Curve {
+            from,
+            control: Point::new(
+                from.x + h * d(self.from.x, self.control.x, self.to.x),
+                from.y + h * d(self.from.y, self.control.y, self.to.y),
+            ),
+            to,
+        }
+    }
+
+    /// Split into `n` pieces that together are the same curve.
+    pub fn pieces(&self, n: usize) -> Vec<Curve> {
+        let n = n.max(1);
+        (0..n)
+            .map(|i| self.piece(i as f64 / n as f64, (i + 1) as f64 / n as f64))
+            .collect()
+    }
+
     pub fn length(&self) -> f64 {
         let mut total = 0.0;
         let mut prev = self.from;
@@ -225,5 +250,22 @@ mod tests {
         // Beyond the ends, distance is to the end point.
         assert!((c.distance(Point::new(-10.0, 0.0)) - 10.0).abs() < 1e-6);
         assert!(c.length() > 400.0);
+    }
+
+    #[test]
+    fn pieces_follow_the_curve() {
+        let c = Curve::hanging(Point::new(10.0, 50.0), Point::new(900.0, 300.0));
+        let pieces = c.pieces(7);
+        assert_eq!(pieces.len(), 7);
+        assert_eq!(pieces[0].from, c.from);
+        assert!((pieces[6].to.x - c.to.x).abs() < 1e-9 && (pieces[6].to.y - c.to.y).abs() < 1e-9);
+        for (i, p) in pieces.iter().enumerate() {
+            for k in 0..=10 {
+                let local = k as f64 / 10.0;
+                let global = (i as f64 + local) / 7.0;
+                let (a, b) = (p.at(local), c.at(global));
+                assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
+            }
+        }
     }
 }

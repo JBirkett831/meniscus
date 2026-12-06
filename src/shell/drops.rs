@@ -21,12 +21,16 @@ use smithay::{
     utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform},
 };
 
-use crate::model::{Size, drop::Drop};
+use crate::model::{Curve, Size, drop::Drop};
 
 /// Room around a drop for its cast shadow, in logical px.
 pub const SHADOW_OFFSET: f64 = 6.0;
 pub const SHADOW_BLUR: f64 = 18.0;
 const SHADOW_MARGIN: f64 = SHADOW_OFFSET + SHADOW_BLUR;
+/// A wire's thickness (logical px).
+pub const WIRE_WIDTH: f64 = 1.5;
+/// A wire is drawn in pieces about this long (logical px).
+const WIRE_PIECE: f64 = 160.0;
 /// How wide the app's soft edge is, in ring widths. Matches FEATHER in
 /// shaders/common.glsl.
 const FEATHER: f64 = 0.6;
@@ -50,6 +54,7 @@ pub struct DropShaders {
     highlight: GlesPixelProgram,
     fake_app: GlesPixelProgram,
     clip: GlesTexProgram,
+    wire: GlesPixelProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -99,11 +104,23 @@ impl DropShaders {
                 UniformName::new("feather", UniformType::_1f),
             ],
         )?;
+        let wire = renderer.compile_custom_pixel_shader(
+            include_str!("shaders/wire.frag"),
+            &[
+                UniformName::new("area", UniformType::_2f),
+                UniformName::new("p0", UniformType::_2f),
+                UniformName::new("c", UniformType::_2f),
+                UniformName::new("p1", UniformType::_2f),
+                UniformName::new("width", UniformType::_1f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
         let shaders = DropShaders {
             water,
             highlight,
             fake_app,
             clip,
+            wire,
         };
         renderer
             .egl_context()
@@ -153,6 +170,46 @@ impl DropShaders {
             None,
             1.0,
             uniforms,
+            Kind::Unspecified,
+        )
+    }
+
+    /// A wire hanging along `curve`, as short pieces so each one only
+    /// shades a small box around itself.
+    pub fn wire(&self, curve: &Curve, scale: f64) -> Vec<PixelShaderElement> {
+        let pieces = (curve.length() / WIRE_PIECE).ceil().clamp(1.0, 256.0) as usize;
+        curve
+            .pieces(pieces)
+            .iter()
+            .map(|piece| self.wire_piece(piece, scale))
+            .collect()
+    }
+
+    fn wire_piece(&self, curve: &Curve, scale: f64) -> PixelShaderElement {
+        let pad = WIRE_WIDTH + 2.0;
+        let xs = [curve.from.x, curve.control.x, curve.to.x];
+        let ys = [curve.from.y, curve.control.y, curve.to.y];
+        let x0 = (xs.iter().copied().fold(f64::INFINITY, f64::min) - pad).floor();
+        let y0 = (ys.iter().copied().fold(f64::INFINITY, f64::min) - pad).floor();
+        let x1 = (xs.iter().copied().fold(f64::NEG_INFINITY, f64::max) + pad).ceil();
+        let y1 = (ys.iter().copied().fold(f64::NEG_INFINITY, f64::max) + pad).ceil();
+        let local = |p: crate::model::Point| ((p.x - x0) as f32, (p.y - y0) as f32);
+        PixelShaderElement::new(
+            self.wire.clone(),
+            Rectangle::new(
+                (x0 as i32, y0 as i32).into(),
+                ((x1 - x0) as i32, (y1 - y0) as i32).into(),
+            ),
+            None,
+            1.0,
+            vec![
+                Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
+                Uniform::new("p0", local(curve.from)),
+                Uniform::new("c", local(curve.control)),
+                Uniform::new("p1", local(curve.to)),
+                Uniform::new("width", WIRE_WIDTH as f32),
+                Uniform::new("px", (1.0 / scale) as f32),
+            ],
             Kind::Unspecified,
         )
     }

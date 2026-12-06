@@ -100,6 +100,10 @@ pub struct MeniscusState {
     /// Drop shader elements, kept between frames so unchanged drops cost no
     /// redraw.
     pub(crate) drop_cache: HashMap<WindowId, render::CachedDrop>,
+    /// Wire elements, reused while a wire doesn't move.
+    pub(crate) wire_cache: HashMap<(WindowId, WindowId), render::CachedWire>,
+        ),
+    >,
 
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
@@ -191,6 +195,7 @@ impl MeniscusState {
             next_id: 1,
             requested: HashMap::new(),
             drop_cache: HashMap::new(),
+            wire_cache: HashMap::new(),
             input: input::InputState::default(),
             pending_links: Vec::new(),
             dh,

@@ -40,6 +40,9 @@ pub(crate) struct CachedDrop {
     over: PixelShaderElement,
 }
 
+/// A wire's pieces, reused while the wire doesn't move: (curve, scale bits).
+pub(crate) type CachedWire = ((crate::model::Curve, u64), Vec<PixelShaderElement>);
+
 impl MeniscusState {
     /// Everything to draw, topmost first (the order Smithay's damage tracker wants).
     pub fn render_elements(
@@ -144,6 +147,24 @@ impl MeniscusState {
             }
             if let Some((under, _)) = cached {
                 elements.push(MeniscusElement::Shader(under));
+            }
+        }
+        // Wires lie on the page, under every drop.
+        if let Some(shaders) = &shaders {
+            let paths = self.page.wire_paths();
+            self.wire_cache
+                .retain(|k, _| paths.iter().any(|p| (p.a, p.b) == *k));
+            for path in paths {
+                let key = (path.curve, scale.to_bits());
+                let pieces = match self.wire_cache.get(&(path.a, path.b)) {
+                    Some((k, e)) if *k == key => e.clone(),
+                    _ => {
+                        let e = shaders.wire(&path.curve, scale);
+                        self.wire_cache.insert((path.a, path.b), (key, e.clone()));
+                        e
+                    }
+                };
+                elements.extend(pieces.into_iter().map(MeniscusElement::Shader));
             }
         }
         elements

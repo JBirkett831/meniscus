@@ -132,6 +132,27 @@ impl Page {
         self.focused = Some(id);
     }
 
+    /// Put a window's drop exactly here (on top, focused), or move an existing
+    /// one there. The drop is kept within reach, like any other.
+    pub fn place(&mut self, id: WindowId, drop: Drop) {
+        let page = self.size;
+        let low = Drop::droplet_content(drop.aspect()).w;
+        let high = Drop::puddle_content(drop.aspect(), page).w.max(low);
+        let w = drop.content.w.clamp(low, high);
+        let mut drop = Drop::new(drop.centre, Size::new(w, w / drop.aspect()));
+        drop.centre = self.clamp(drop);
+        match self.index(id) {
+            Some(i) => self.stack[i].drop = drop,
+            None if !self.is_away(id) => self.stack.push(Entry {
+                id,
+                drop,
+                before_puddle: None,
+            }),
+            None => return,
+        }
+        self.focus(id);
+    }
+
     /// Remove a drop. If it had focus, focus goes to the next one down the
     /// stack, or to nothing. Unknown ids are ignored.
     pub fn remove(&mut self, id: WindowId) {

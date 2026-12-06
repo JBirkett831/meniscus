@@ -26,7 +26,7 @@ use smithay::{
 use crate::{
     cli::Args,
     model::{
-        Point, Size,
+        Page, Point, Size, WindowId, WireKind,
         bindings::{Bindings, Modifier},
         drop::Drop,
     },
@@ -58,7 +58,43 @@ pub struct FakeWindow {
     pub grey: f32,
 }
 
-pub const SCENES: &[&str] = &["one", "sizes", "spread", "puddle", "stack"];
+pub const SCENES: &[&str] = &["one", "sizes", "spread", "puddle", "stack", "wires"];
+
+/// What links a scene's windows: wires between them (by index into the
+/// window list) and which are put away as beads.
+#[derive(Debug, Clone, Default)]
+pub struct Links {
+    pub wires: Vec<(usize, usize)>,
+    pub beads: Vec<usize>,
+}
+
+/// The wires and beads in a named scene.
+pub fn scene_links(name: &str) -> Links {
+    match name {
+        // 0 and 3 are joined by a wire that passes under drop 1.
+        "wires" => Links {
+            wires: vec![(0, 1), (1, 2), (0, 3)],
+            beads: vec![],
+        },
+        // Ten wires among the ten drops (the frame-time budget includes them).
+        "stack" => Links {
+            wires: vec![
+                (0, 1),
+                (1, 7),
+                (7, 2),
+                (2, 6),
+                (7, 3),
+                (3, 8),
+                (1, 4),
+                (4, 5),
+                (0, 9),
+                (5, 7),
+            ],
+            beads: vec![],
+        },
+        _ => Links::default(),
+    }
+}
 
 /// Named test scenes on a 1920 x 1080 page, bottom window first.
 pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
@@ -92,6 +128,12 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             drop: Drop::new(Point::new(960.0, 540.0), Drop::puddle_content(1.6, page)),
             grey: 0.82,
         }],
+        "wires" => vec![
+            at(380.0, 420.0, 420.0, 280.0, 0.80),
+            at(980.0, 380.0, 460.0, 300.0, 0.86),
+            at(1560.0, 700.0, 380.0, 240.0, 0.78),
+            at(1500.0, 300.0, 240.0, 160.0, 0.82),
+        ],
         "stack" => vec![
             at(420.0, 330.0, 420.0, 280.0, 0.80),
             at(700.0, 520.0, 520.0, 330.0, 0.75),
@@ -108,25 +150,57 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
     })
 }
 
+/// The scene as a page: each window `i` is `WindowId(i + 1)`, in list order
+/// (last on top), with its wires and beads.
+pub fn scene_page(windows: &[FakeWindow], links: &Links, page: Size) -> Page {
+    let mut model = Page::new(page);
+    for (i, w) in windows.iter().enumerate() {
+        model.place(WindowId(i as u64 + 1), w.drop);
+    }
+    for &(a, b) in &links.wires {
+        model.link(
+            WindowId(a as u64 + 1),
+            WindowId(b as u64 + 1),
+            WireKind::Manual,
+        );
+    }
+    for &i in &links.beads {
+        model.put_away(WindowId(i as u64 + 1));
+    }
+    model
+}
+
 /// What to draw for a scene, topmost first.
 pub fn scene_elements(
     shaders: &DropShaders,
     windows: &[FakeWindow],
+    links: &Links,
     page: Size,
     scale: f64,
 ) -> Vec<MeniscusElement> {
+    let model = scene_page(windows, links, page);
     let mut out = Vec::new();
-    for w in windows.iter().rev() {
-        out.push(MeniscusElement::Shader(shaders.over(&w.drop, page, scale)));
+    for id in model.windows_bottom_to_top().into_iter().rev() {
+        let (Some(drop), Some(w)) = (model.drop(id), windows.get(id.0 as usize - 1)) else {
+            continue;
+        };
+        out.push(MeniscusElement::Shader(shaders.over(&drop, page, scale)));
         out.push(MeniscusElement::Shader(
-            shaders.fake_app(&w.drop, page, scale, w.grey),
+            shaders.fake_app(&drop, page, scale, w.grey),
         ));
-        out.push(MeniscusElement::Shader(shaders.under(&w.drop, page, scale)));
+        out.push(MeniscusElement::Shader(shaders.under(&drop, page, scale)));
+    }
+    for path in model.wire_paths() {
+        out.extend(
+            shaders
+                .wire(&path.curve, scale)
+                .into_iter()
+                .map(MeniscusElement::Shader),
+        );
     }
     out
 }
 
-/// Render `scene` at `scale` and save it to `out` as a PNG.
 pub fn screenshot(
     scene_name: &str,
     scale: f64,
@@ -145,13 +219,14 @@ pub fn render_scene(
     let page = Size::new(1920.0, 1080.0);
     let windows = scene(scene_name, page)
         .ok_or_else(|| format!("unknown scene {scene_name}; try {SCENES:?}"))?;
-    render_windows(&windows, scale)
+    render_windows(&windows, &scene_links(scene_name), scale)
 }
 
 /// Render fake windows on a 1920 x 1080 page at `scale`; returns width,
 /// height and RGBA bytes (rows top to bottom).
 pub fn render_windows(
     windows: &[FakeWindow],
+    links: &Links,
     scale: f64,
 ) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
@@ -159,7 +234,7 @@ pub fn render_windows(
     let shaders = DropShaders::get(&mut renderer)?;
     let (w, h) = ((page.w * scale) as i32, (page.h * scale) as i32);
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
-    let elements = scene_elements(&shaders, windows, page, scale);
+    let elements = scene_elements(&shaders, windows, links, page, scale);
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
     let mut fb = renderer.bind(&mut texture)?;
     let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
@@ -174,13 +249,14 @@ pub fn render_windows(
 pub fn bench(scene_name: &str, frames: usize) -> Result<(f64, f64), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
     let windows = scene(scene_name, page).ok_or("unknown scene")?;
+    let links = scene_links(scene_name);
     let mut renderer = gpu_renderer()?;
     let shaders = DropShaders::get(&mut renderer)?;
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (1920, 1080).into())?;
     let mut times = Vec::with_capacity(frames);
     for _ in 0..frames.max(1) {
         // New elements each frame, so every frame is drawn in full.
-        let elements = scene_elements(&shaders, &windows, page, 1.0);
+        let elements = scene_elements(&shaders, &windows, &links, page, 1.0);
         let mut damage = OutputDamageTracker::new((1920, 1080), 1.0, Transform::Normal);
         let start = Instant::now();
         let mut fb = renderer.bind(&mut texture)?;

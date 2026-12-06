@@ -3,7 +3,9 @@
 //! such as in CI.
 
 use meniscus::{
-    backend::offscreen::{FakeWindow, gpu_renderer, render_windows, scene},
+    backend::offscreen::{
+        FakeWindow, Links, gpu_renderer, render_windows, scene, scene_links, scene_page,
+    },
     model::{Point, Region, Size},
 };
 
@@ -39,7 +41,7 @@ fn check_scene(name: &str) {
             grey: APP_GREY,
         })
         .collect();
-    let (w, _, pixels) = render_windows(&windows, 1.0).expect("render");
+    let (w, _, pixels) = render_windows(&windows, &Links::default(), 1.0).expect("render");
     let page_rgb = [0xfb, 0xfb, 0xfa];
     // Only check the topmost drop where drops overlap: use the last one and
     // any that nothing overlaps.
@@ -126,4 +128,46 @@ fn drawn_drops_match_the_model() {
     for name in ["one", "sizes", "spread", "puddle"] {
         check_scene(name);
     }
+}
+
+/// Wires are drawn where the model says they hang: dark on the wire between
+/// two drops, page colour a little way off it.
+#[test]
+fn wires_are_drawn_where_the_model_puts_them() {
+    if !gpu_available() {
+        return;
+    }
+    let windows = scene("wires", PAGE).unwrap();
+    let links = scene_links("wires");
+    let (w, _, pixels) = render_windows(&windows, &links, 1.0).expect("render");
+    let model = scene_page(&windows, &links, PAGE);
+    let page_rgb = [0xfb, 0xfb, 0xfa];
+    let mut checked = 0;
+    for path in model.wire_paths() {
+        for t in [0.3, 0.5, 0.7] {
+            let on = path.curve.at(t);
+            // Only where the wire is out on the page, clear of every drop
+            // and its shadow.
+            if model.windows_bottom_to_top().iter().any(|&id| {
+                let d = model.drop(id).unwrap();
+                d.region(on, PAGE) != Region::Outside
+                    || d.region(Point::new(on.x, on.y - 30.0), PAGE) != Region::Outside
+                    || d.region(Point::new(on.x, on.y + 30.0), PAGE) != Region::Outside
+            }) {
+                continue;
+            }
+            let px = pixel(&pixels, w, Point::new(on.x.round(), on.y.round()));
+            assert!(px[0] < 0xc0, "wire at {on:?} is {px:?}");
+            let off = Point::new(on.x.round(), (on.y + 12.0).round());
+            if model.wire_at(off).is_none() {
+                assert_eq!(
+                    pixel(&pixels, w, off)[..3],
+                    page_rgb,
+                    "off the wire at {off:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 3, "only {checked} points checked");
 }
