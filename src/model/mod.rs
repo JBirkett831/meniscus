@@ -3,6 +3,7 @@
 //! Safyre login screen later.
 
 pub mod bindings;
+pub mod desk;
 pub mod desktop;
 pub mod drop;
 pub mod memory;

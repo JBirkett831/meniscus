@@ -1,9 +1,10 @@
 //! Where each app's drop was, kept between sessions.
 //!
-//! One line per app: `app_id<TAB>cx<TAB>cy<TAB>w<TAB>h`. `cx` and `cy` are
-//! the drop's centre as a fraction of the page (so a different screen size
-//! still puts it in the same place); `w` and `h` are its content size in
-//! logical px. The file is treated as untrusted: bad lines are skipped,
+//! One line per app: `app_id<TAB>cx<TAB>cy<TAB>w<TAB>h[<TAB>monitor]`. `cx`
+//! and `cy` are the drop's centre as a fraction of the page (so a different
+//! screen size still puts it in the same place); `w` and `h` are its content
+//! size in logical px; `monitor` is the connector it was on (e.g. `DP-1`), if
+//! known. The file is treated as untrusted: bad lines are skipped,
 //! values are clamped, and only the first `MAX_BYTES` are read.
 
 use super::{
@@ -31,10 +32,10 @@ pub struct Spot {
     pub h: f64,
 }
 
-/// Remembered spots, oldest change first.
+/// Remembered spots (and monitors), oldest change first.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Memory {
-    entries: Vec<(String, Spot)>,
+    entries: Vec<(String, Spot, Option<String>)>,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -50,8 +51,10 @@ impl Memory {
         let mut memory = Memory::default();
         for line in text[..end].lines() {
             let fields: Vec<&str> = line.split('\t').collect();
-            let [id, cx, cy, w, h] = fields[..] else {
-                continue;
+            let (id, cx, cy, w, h, monitor) = match fields[..] {
+                [id, cx, cy, w, h] => (id, cx, cy, w, h, None),
+                [id, cx, cy, w, h, m] => (id, cx, cy, w, h, Some(m).filter(|m| valid_id(m))),
+                _ => continue,
             };
             let nums: Option<Vec<f64>> = [cx, cy, w, h]
                 .iter()
@@ -63,7 +66,7 @@ impl Memory {
             if nums[2] <= 0.0 || nums[3] <= 0.0 {
                 continue;
             }
-            memory.set(
+            memory.set_on(
                 id,
                 Spot {
                     cx: nums[0].clamp(0.0, 1.0),
@@ -71,6 +74,7 @@ impl Memory {
                     w: nums[2].min(MAX_SIZE),
                     h: nums[3].min(MAX_SIZE),
                 },
+                monitor,
             );
         }
         memory
@@ -79,24 +83,49 @@ impl Memory {
     pub fn format(&self) -> String {
         self.entries
             .iter()
-            .map(|(id, s)| format!("{id}\t{:.5}\t{:.5}\t{:.1}\t{:.1}\n", s.cx, s.cy, s.w, s.h))
+            .map(|(id, s, monitor)| {
+                let mut line = format!("{id}\t{:.5}\t{:.5}\t{:.1}\t{:.1}", s.cx, s.cy, s.w, s.h);
+                if let Some(m) = monitor {
+                    line.push('\t');
+                    line.push_str(m);
+                }
+                line.push('\n');
+                line
+            })
             .collect()
     }
 
     /// Remember `spot` for `id` (as the newest change). Invalid ids are ignored.
     pub fn set(&mut self, id: &str, spot: Spot) {
+        self.set_on(id, spot, None);
+    }
+
+    /// Like `set`, also remembering the monitor (dropped if not a valid name).
+    pub fn set_on(&mut self, id: &str, spot: Spot, monitor: Option<&str>) {
         if !valid_id(id) {
             return;
         }
-        self.entries.retain(|(e, _)| e != id);
-        self.entries.push((id.to_string(), spot));
+        let monitor = monitor.filter(|m| valid_id(m)).map(str::to_string);
+        self.entries.retain(|(e, _, _)| e != id);
+        self.entries.push((id.to_string(), spot, monitor));
         if self.entries.len() > MAX_ENTRIES {
             self.entries.remove(0);
         }
     }
 
     pub fn get(&self, id: &str) -> Option<Spot> {
-        self.entries.iter().find(|(e, _)| e == id).map(|(_, s)| *s)
+        self.entries
+            .iter()
+            .find(|(e, _, _)| e == id)
+            .map(|(_, s, _)| *s)
+    }
+
+    /// The monitor app `id` was last on, if known.
+    pub fn monitor(&self, id: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(e, _, _)| e == id)
+            .and_then(|(_, _, m)| m.as_deref())
     }
 
     pub fn len(&self) -> usize {
@@ -107,12 +136,12 @@ impl Memory {
         self.entries.is_empty()
     }
 
-    /// Remember where `drop` is on `page` for app `id`.
-    pub fn remember(&mut self, id: &str, drop: &Drop, page: Size) {
+    /// Remember where `drop` is on `page` (on `monitor`) for app `id`.
+    pub fn remember(&mut self, id: &str, drop: &Drop, page: Size, monitor: Option<&str>) {
         if page.w <= 0.0 || page.h <= 0.0 {
             return;
         }
-        self.set(
+        self.set_on(
             id,
             Spot {
                 cx: (drop.centre.x / page.w).clamp(0.0, 1.0),
@@ -120,6 +149,7 @@ impl Memory {
                 w: drop.content.w,
                 h: drop.content.h,
             },
+            monitor,
         );
     }
 
@@ -243,11 +273,31 @@ wild\t-4\t9\t1e12\t200
     }
 
     #[test]
+    fn remembers_the_monitor() {
+        let drop = Drop::new(Point::new(480.0, 270.0), Size::new(600.0, 400.0));
+        let mut m = Memory::default();
+        m.remember("kitty", &drop, PAGE, Some("DP-1"));
+        m.remember("foot", &drop, PAGE, None);
+        let back = Memory::parse(&m.format());
+        assert_eq!(back, m);
+        assert_eq!(back.monitor("kitty"), Some("DP-1"));
+        assert_eq!(back.monitor("foot"), None);
+        // Older five-field lines still read; a bad monitor name is dropped.
+        let m = Memory::parse(
+            "a\t0.5\t0.5\t300\t200\nb\t0.5\t0.5\t300\t200\tHDMI-A-1\nc\t0.5\t0.5\t300\t200\tbad\u{7}\n",
+        );
+        assert_eq!(m.len(), 3);
+        assert_eq!(m.monitor("a"), None);
+        assert_eq!(m.monitor("b"), Some("HDMI-A-1"));
+        assert_eq!(m.monitor("c"), None);
+    }
+
+    #[test]
     fn remember_and_recall_on_a_different_page() {
         let mut page = Page::new(PAGE);
         let drop = Drop::new(Point::new(480.0, 270.0), Size::new(600.0, 400.0));
         let mut m = Memory::default();
-        m.remember("kitty", &drop, PAGE);
+        m.remember("kitty", &drop, PAGE, None);
         let small = Page::new(Size::new(960.0, 540.0));
         let back = m.recall("kitty", &small).unwrap();
         assert_eq!(

@@ -80,7 +80,7 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ### Task 6: Many pages (pure model)
 
-- [ ] **Step 1:** failing tests for the model change from one `Page` to a `Desk` of pages keyed by monitor name:
+- [x] **Step 1:** failing tests for the model change from one `Page` to a `Desk` of pages keyed by monitor name:
   - Adding and removing monitors. Drops on a removed monitor move to the first remaining page.
   - Which page a new window opens on (the one under the pointer).
   - A drop dragged past an edge moves to the neighbouring page.
@@ -170,3 +170,4 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
   - The pointer was stop-motion: plain pointer motion didn't ask for a redraw, because nested backends use the host's cursor. Fixed; the owner says it is smooth now.
   - Result: the screen shows, kitty and the half-ring launcher work.
 - **Task 7 Step 4, first numbers (2026-12-06, offscreen on the Mac's GPU with Plasma running):** 10 drops (`--scene stack --bench 600`), at 2560×1440 and 2844×1600 pixels: median 2.9–3.8 ms, 95th percentile 4.2–4.75 ms. The median is under the spec's 4 ms and the 95th percentile is just over it; all of it is far inside a 16.7 ms frame. The timing includes CPU work and waiting for the GPU, and Plasma shares the GPU. `--bench` now honours `--scale`. The hardware backend logs "frame draw time (ms)" every 10 s while drawing, so the next login-screen run gives the real figure.
+- **Task 6, model done (2026-12-06):** `model::Desk` holds one `Page` per monitor, side by side in desk coordinates; `Page` is unchanged, so every M1–M4 rule still holds on each page. New windows open on the page under the pointer (or the nearest page, from a gap). A drop dragged so its centre lands on another monitor moves to that page. Focus and Super+arrows work across pages. A removed monitor's drops, beads and wires move to the first remaining page, in free space; the last monitor is never removed. Memory keeps an optional sixth column, the monitor name (old files still read). **Decided here (the owner can change either):** wires hang within one page, so a drop dragged to another monitor leaves its wires behind (cut); a window opened by another goes beside its opener, on the opener's page. Still to do: the shell and the hardware backend use the `Desk` (one output per monitor). Until then the hardware backend drives the built-in screen only.

@@ -79,7 +79,7 @@ impl MeniscusState {
         if let (Some(app_id), Some(drop)) = (self.memory.app_ids.remove(&id), self.page.drop(id)) {
             self.memory
                 .memory
-                .remember(&app_id, &drop, self.page.size());
+                .remember(&app_id, &drop, self.page.size(), None);
         }
     }
 
@@ -88,7 +88,7 @@ impl MeniscusState {
         let mut memory = self.memory.memory.clone();
         for id in self.page.windows_bottom_to_top() {
             if let (Some(app_id), Some(drop)) = (self.memory.app_ids.get(&id), self.page.drop(id)) {
-                memory.remember(app_id, &drop, self.page.size());
+                memory.remember(app_id, &drop, self.page.size(), None);
             }
         }
         memory
