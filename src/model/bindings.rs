@@ -26,6 +26,8 @@ pub enum Action {
     CloseFocused,
     /// Spread the focused drop into a puddle, or back.
     TogglePuddle,
+    /// Put the focused drop away as a bead.
+    PutAway,
     Quit,
 }
 
@@ -34,6 +36,7 @@ pub mod keysym {
     pub const Q: u32 = 0x0071;
     pub const E: u32 = 0x0065;
     pub const F: u32 = 0x0066;
+    pub const M: u32 = 0x006d;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -74,6 +77,7 @@ impl Bindings {
             (false, keysym::RETURN) => Some(Action::SpawnTerminal),
             (false, keysym::Q) => Some(Action::CloseFocused),
             (false, keysym::F) => Some(Action::TogglePuddle),
+            (false, keysym::M) => Some(Action::PutAway),
             (true, keysym::E) => Some(Action::Quit),
             _ => None,
         }

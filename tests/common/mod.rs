@@ -17,6 +17,7 @@ use wayland_client::{
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::{self, WlOutput},
@@ -64,6 +65,10 @@ pub struct State {
     pub configure_sizes: Vec<(i32, i32)>,
     pub output_size: Option<(i32, i32)>,
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
+    /// The states (raw xdg_toplevel state numbers) in each toplevel's latest configure.
+    pub last_states: HashMap<ObjectId, Vec<u32>>,
+    /// Frame callbacks that have fired.
+    pub frames_done: HashSet<ObjectId>,
     /// Activation tokens meniscus handed out, by token object.
     pub tokens: HashMap<ObjectId, String>,
 }
@@ -92,7 +97,7 @@ impl Client {
         let qh = queue.handle();
         let compositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
         let shm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
-        let wm_base = globals.bind(&qh, 1..=5, ()).expect("xdg_wm_base");
+        let wm_base = globals.bind(&qh, 1..=6, ()).expect("xdg_wm_base");
         let mut client = Self {
             conn,
             queue,
@@ -141,6 +146,22 @@ impl Client {
             .expect("xdg_activation_v1");
         activation.activate(token.into(), surface);
         self.roundtrip();
+    }
+
+    /// Ask for a frame callback, commit, and let meniscus draw a frame or two.
+    /// True if the callback fired (the app is allowed to draw).
+    pub fn frame_fires(&mut self, meniscus: &Headless, surface: &WlSurface) -> bool {
+        let callback = surface.frame(&self.qh, ());
+        surface.commit();
+        self.roundtrip();
+        for _ in 0..5 {
+            meniscus.snapshot();
+            self.roundtrip();
+            if self.state.frames_done.contains(&callback.id()) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -295,8 +316,21 @@ impl Dispatch<XdgToplevel, ()> for State {
             xdg_toplevel::Event::Close => {
                 state.closed.insert(t.id());
             }
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
                 state.configure_sizes.push((width, height));
+                state.last_states.insert(
+                    t.id(),
+                    states
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| u32::from_ne_bytes(*c))
+                        .collect(),
+                );
             }
             _ => {}
         }
@@ -440,6 +474,21 @@ impl Dispatch<XdgActivationTokenV1, ()> for State {
     ) {
         if let xdg_activation_token_v1::Event::Done { token: value } = event {
             state.tokens.insert(token.id(), value);
+        }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        callback: &WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            state.frames_done.insert(callback.id());
         }
     }
 }

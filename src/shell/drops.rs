@@ -55,6 +55,7 @@ pub struct DropShaders {
     fake_app: GlesPixelProgram,
     clip: GlesTexProgram,
     wire: GlesPixelProgram,
+    bead: GlesPixelProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -115,12 +116,22 @@ impl DropShaders {
                 UniformName::new("px", UniformType::_1f),
             ],
         )?;
+        let bead = renderer.compile_custom_pixel_shader(
+            include_str!("shaders/bead.frag"),
+            &[
+                UniformName::new("area", UniformType::_2f),
+                UniformName::new("centre", UniformType::_2f),
+                UniformName::new("radius", UniformType::_1f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
         let shaders = DropShaders {
             water,
             highlight,
             fake_app,
             clip,
             wire,
+            bead,
         };
         renderer
             .egl_context()
@@ -170,6 +181,32 @@ impl DropShaders {
             None,
             1.0,
             uniforms,
+            Kind::Unspecified,
+        )
+    }
+
+    /// A bead centred on `at`.
+    pub fn bead(&self, at: crate::model::Point, scale: f64) -> PixelShaderElement {
+        let r = crate::model::BEAD_SIZE / 2.0;
+        let reach = (r * 2.2).ceil();
+        let x0 = (at.x - reach).floor();
+        let y0 = (at.y - reach).floor();
+        let x1 = (at.x + reach).ceil();
+        let y1 = (at.y + reach).ceil();
+        PixelShaderElement::new(
+            self.bead.clone(),
+            Rectangle::new(
+                (x0 as i32, y0 as i32).into(),
+                ((x1 - x0) as i32, (y1 - y0) as i32).into(),
+            ),
+            None,
+            1.0,
+            vec![
+                Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
+                Uniform::new("centre", ((at.x - x0) as f32, (at.y - y0) as f32)),
+                Uniform::new("radius", r as f32),
+                Uniform::new("px", (1.0 / scale) as f32),
+            ],
             Kind::Unspecified,
         )
     }

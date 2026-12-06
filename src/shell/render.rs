@@ -62,6 +62,14 @@ impl MeniscusState {
         };
         let page = self.page.size();
         let mut elements = Vec::new();
+        // Beads sit on top of everything.
+        if let Some(shaders) = &shaders {
+            for id in self.page.beads() {
+                if let Some(at) = self.page.bead_position(id) {
+                    elements.push(MeniscusElement::Shader(shaders.bead(at, scale)));
+                }
+            }
+        }
         for id in self.page.windows_bottom_to_top().into_iter().rev() {
             let (Some(window), Some(loc), Some(drop)) = (
                 self.window(id).cloned(),
@@ -190,6 +198,8 @@ impl MeniscusState {
         self.update_surface_outputs();
         let time = self.start.elapsed();
         let output = self.output.clone();
+        // Only drops on the page get frame callbacks: beads aren't in the
+        // stack, so a put-away app stops drawing until it comes back.
         for (_, window) in self.windows_bottom_to_top() {
             window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())

@@ -58,7 +58,9 @@ pub struct FakeWindow {
     pub grey: f32,
 }
 
-pub const SCENES: &[&str] = &["one", "sizes", "spread", "puddle", "stack", "wires"];
+pub const SCENES: &[&str] = &[
+    "one", "sizes", "spread", "puddle", "stack", "wires", "beads",
+];
 
 /// What links a scene's windows: wires between them (by index into the
 /// window list) and which are put away as beads.
@@ -75,6 +77,12 @@ pub fn scene_links(name: &str) -> Links {
         "wires" => Links {
             wires: vec![(0, 1), (1, 2), (0, 3)],
             beads: vec![],
+        },
+        // Drop 1 is put away on its wire to 0; 3 and 4 have no wire, so
+        // their beads go to the corner.
+        "beads" => Links {
+            wires: vec![(0, 1), (0, 2)],
+            beads: vec![1, 3, 4],
         },
         // Ten wires among the ten drops (the frame-time budget includes them).
         "stack" => Links {
@@ -134,6 +142,13 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             at(1560.0, 700.0, 380.0, 240.0, 0.78),
             at(1500.0, 300.0, 240.0, 160.0, 0.82),
         ],
+        "beads" => vec![
+            at(620.0, 460.0, 520.0, 330.0, 0.82),
+            at(1300.0, 380.0, 400.0, 260.0, 0.86),
+            at(860.0, 860.0, 300.0, 190.0, 0.78),
+            at(1500.0, 800.0, 300.0, 200.0, 0.80),
+            at(300.0, 300.0, 200.0, 140.0, 0.80),
+        ],
         "stack" => vec![
             at(420.0, 330.0, 420.0, 280.0, 0.80),
             at(700.0, 520.0, 520.0, 330.0, 0.75),
@@ -180,6 +195,11 @@ pub fn scene_elements(
 ) -> Vec<MeniscusElement> {
     let model = scene_page(windows, links, page);
     let mut out = Vec::new();
+    for id in model.beads() {
+        if let Some(at) = model.bead_position(id) {
+            out.push(MeniscusElement::Shader(shaders.bead(at, scale)));
+        }
+    }
     for id in model.windows_bottom_to_top().into_iter().rev() {
         let (Some(drop), Some(w)) = (model.drop(id), windows.get(id.0 as usize - 1)) else {
             continue;

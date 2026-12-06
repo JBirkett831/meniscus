@@ -324,6 +324,10 @@ impl MeniscusState {
     /// the app should get the input) the app surface and its position.
     pub fn hit(&self, pos: SPoint<f64, Logical>) -> Option<Hit> {
         let p = from_spoint(pos);
+        // Beads sit on top of everything.
+        if self.page.bead_at(p).is_some() {
+            return None;
+        }
         for id in self.page.windows_bottom_to_top().into_iter().rev() {
             let (Some(window), Some(loc)) = (self.window(id), self.render_location(id)) else {
                 continue;
@@ -479,11 +483,44 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
-    /// Bring a bead back as its drop.
-    pub fn restore(&mut self, id: WindowId) {
-        if self.page.restore(id) {
+    /// Put a drop away as a bead. Its app is told it is suspended and gets
+    /// no more frame callbacks, so it stops drawing.
+    pub fn put_away(&mut self, id: WindowId) {
+        if self.page.put_away(id) {
+            tracing::info!(?id, "put away");
+            self.set_suspended(id, true);
             self.needs_redraw = true;
             self.sync_focus();
+            let time = self.now_ms();
+            self.refresh_pointer_focus(time);
+        }
+    }
+
+    /// Bring a bead back as its drop, where it was, on top and focused.
+    pub fn restore(&mut self, id: WindowId) {
+        if self.page.restore(id) {
+            tracing::info!(?id, "brought back");
+            self.set_suspended(id, false);
+            self.needs_redraw = true;
+            self.sync_focus();
+            let time = self.now_ms();
+            self.refresh_pointer_focus(time);
+        }
+    }
+
+    fn set_suspended(&self, id: WindowId, suspended: bool) {
+        let Some(toplevel) = self.window(id).and_then(|w| w.toplevel().cloned()) else {
+            return;
+        };
+        toplevel.with_pending_state(|s| {
+            if suspended {
+                s.states.set(xdg_toplevel::State::Suspended);
+            } else {
+                s.states.unset(xdg_toplevel::State::Suspended);
+            }
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
         }
     }
 

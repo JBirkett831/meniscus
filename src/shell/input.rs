@@ -131,6 +131,11 @@ impl MeniscusState {
                     self.refresh_pointer_focus(time);
                 }
             }
+            Action::PutAway => {
+                if let Some(id) = self.page.focused() {
+                    self.put_away(id);
+                }
+            }
             Action::Quit => self.quit(),
         }
     }
@@ -221,6 +226,15 @@ impl MeniscusState {
         if pressed && !pointer.is_grabbed() {
             // Windows may have moved or appeared since the pointer last moved.
             self.refresh_pointer_focus(time);
+            // A click on a bead brings its drop back.
+            let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+            if let Some(bead) = self.page.bead_at(p) {
+                if button == BTN_LEFT {
+                    self.restore(bead);
+                }
+                self.input.focus_only.insert(button);
+                return;
+            }
             // Mod+click on a wire, out on the page, cuts it.
             if button == BTN_LEFT
                 && self.bindings.modifier_held(self.mods())
