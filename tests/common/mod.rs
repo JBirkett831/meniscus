@@ -198,6 +198,22 @@ impl Client {
         t
     }
 
+    /// A shown toplevel that says which app it is.
+    pub fn mapped_toplevel_with_app_id(&mut self, app_id: &str) -> Toplevel {
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let xdg_surface = self.wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let toplevel = xdg_surface.get_toplevel(&self.qh, ());
+        toplevel.set_app_id(app_id.into());
+        surface.commit();
+        self.roundtrip();
+        self.attach_buffer(&surface, WIN_W, WIN_H);
+        Toplevel {
+            surface,
+            xdg_surface,
+            toplevel,
+        }
+    }
+
     pub fn attach_buffer(&mut self, surface: &WlSurface, w: i32, h: i32) {
         self.commit_buffer(surface, w, h);
         self.roundtrip();

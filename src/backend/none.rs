@@ -53,6 +53,7 @@ enum Command {
     Scroll(f64),
     FocusLost,
     AppDirs(Vec<std::path::PathBuf>),
+    MemoryFile(std::path::PathBuf),
     Stop,
 }
 
@@ -151,6 +152,11 @@ impl Headless {
         self.send(Command::AppDirs(dirs));
     }
 
+    /// Keep drop memory in this file (read now, saved when quiet and on stop).
+    pub fn use_memory_file(&self, path: std::path::PathBuf) {
+        self.send(Command::MemoryFile(path));
+    }
+
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
         self.send(Command::FocusLost);
@@ -215,6 +221,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         }
         Command::FocusLost => state.release_all_input(time),
         Command::AppDirs(dirs) => state.app_dirs = dirs,
+        Command::MemoryFile(path) => state.use_memory_file(Some(path)),
         Command::Stop => state.quit(),
     }
 }

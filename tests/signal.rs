@@ -586,3 +586,96 @@ fn a_desktop_file_cannot_run_shell_syntax() {
         ]]
     );
 }
+
+// ---- Remembered drops ----
+
+fn memory_file(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("meniscus-mem-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("state").join("drops")
+}
+
+/// Move a drop by (dx, dy) with Alt+drag from its centre.
+fn alt_drag(meniscus: &Headless, id: WindowId, dx: f64, dy: f64) {
+    let c = meniscus.snapshot().page.drop(id).unwrap().centre;
+    meniscus.pointer_motion(c.x, c.y);
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(c.x + dx, c.y + dy);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+}
+
+#[test]
+fn an_app_comes_back_where_it_was() {
+    let path = memory_file("back");
+    let moved = {
+        let meniscus = Headless::start();
+        meniscus.use_memory_file(path.clone());
+        let mut client = Client::connect(&meniscus);
+        let _seat = client.bind_seat();
+        let _t = client.mapped_toplevel_with_app_id("test.a");
+        eventually(&meniscus, |s| s.page.drop(A).is_some());
+        alt_drag(&meniscus, A, -300.0, 150.0);
+        meniscus.snapshot().page.drop(A).unwrap().centre
+        // Dropping meniscus stops it, which saves.
+    };
+    let text = std::fs::read_to_string(&path).expect("memory saved on quit");
+    assert!(text.starts_with("test.a\t"), "{text}");
+
+    let meniscus = Headless::start();
+    meniscus.use_memory_file(path.clone());
+    let mut client = Client::connect(&meniscus);
+    let _t = client.mapped_toplevel_with_app_id("test.a");
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let back = snap.page.drop(A).unwrap().centre;
+    assert!(
+        (back.x - moved.x).abs() < 0.01 && (back.y - moved.y).abs() < 0.01,
+        "{back:?} != {moved:?}"
+    );
+
+    // A second window of the same app doesn't land on top of the first.
+    let _u = client.mapped_toplevel_with_app_id("test.a");
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert_ne!(snap.page.drop(B).unwrap().centre, back);
+    // Another app isn't affected.
+    let _v = client.mapped_toplevel_with_app_id("test.other");
+    let snap = eventually(&meniscus, |s| s.page.drop(C).is_some());
+    assert_ne!(snap.page.drop(C).unwrap().centre, back);
+}
+
+#[test]
+fn memory_is_saved_once_things_go_quiet() {
+    let path = memory_file("quiet");
+    let meniscus = Headless::start();
+    meniscus.use_memory_file(path.clone());
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _t = client.mapped_toplevel_with_app_id("test.q");
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    alt_drag(&meniscus, A, 120.0, 0.0);
+    assert!(!path.exists(), "not straight away");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !path.exists() && std::time::Instant::now() < deadline {
+        meniscus.snapshot();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().contains("test.q\t"));
+}
+
+#[test]
+fn a_broken_memory_file_is_ignored() {
+    let path = memory_file("broken");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut junk = String::from("test.b\tNaN\t0.5\t1\t1\n\u{0}\u{1}\t\t\t\n");
+    junk.push_str(&"x\t".repeat(100_000));
+    std::fs::write(&path, junk).unwrap();
+    let meniscus = Headless::start();
+    meniscus.use_memory_file(path.clone());
+    let mut client = Client::connect(&meniscus);
+    let _t = client.mapped_toplevel_with_app_id("test.b");
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let d = snap.page.drop(A).unwrap();
+    let page = snap.page.size();
+    assert!(d.centre.x.is_finite() && d.centre.x >= 0.0 && d.centre.x <= page.w);
+}

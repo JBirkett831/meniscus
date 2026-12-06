@@ -5,6 +5,7 @@ pub mod drops;
 mod handlers;
 pub mod input;
 pub mod launcher;
+pub mod memory;
 pub mod render;
 mod signal;
 pub mod spawn;
@@ -115,6 +116,8 @@ pub struct MeniscusState {
     pub(crate) text: text::Text,
     /// Commands meniscus was asked to start, newest last (at most 64).
     pub spawned: Vec<Vec<String>>,
+    /// Where each app's drop was (kept between sessions).
+    pub(crate) memory: memory::MemoryState,
 }
 
 impl MeniscusState {
@@ -209,6 +212,7 @@ impl MeniscusState {
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
             spawned: Vec::new(),
+            memory: memory::MemoryState::default(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -224,9 +228,11 @@ impl MeniscusState {
         if let Err(err) = display.flush_clients() {
             tracing::debug!(?err, "flushing clients failed");
         }
+        self.memory_tick();
     }
 
     pub fn quit(&mut self) {
+        self.save_memory();
         self.running = false;
         self.loop_signal.stop();
     }
@@ -572,6 +578,7 @@ impl MeniscusState {
         self.page
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64));
         self.windows.push((id, window));
+        self.recall_drop(id, app_id);
         self.sync_focus();
         self.link_new_window(id);
         self.update_surface_outputs();
@@ -591,6 +598,7 @@ impl MeniscusState {
         let (_, window) = self.windows.remove(index);
         self.requested.remove(&id);
         self.drop_cache.remove(&id);
+        self.forget_window_memory(id);
         self.page.remove(id);
         self.sync_focus();
         Some(window)
