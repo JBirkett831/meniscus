@@ -1,0 +1,23 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:latest
+    steps:
+      - name: Install build tools and libraries
+        run: >
+          dnf install -y git rust cargo rustfmt clippy gcc
+          wayland-devel libxkbcommon-devel mesa-libEGL-devel mesa-libgbm-devel
+          libdrm-devel libinput-devel systemd-devel libseat-devel pixman-devel
+      - uses: actions/checkout@v4
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test

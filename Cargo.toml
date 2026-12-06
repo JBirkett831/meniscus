@@ -1,0 +1,17 @@
+[package]
+name = "meniscus"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The drop desktop for Safyre OS: a Wayland compositor"
+repository = "https://github.com/JBirkett831/meniscus"
+publish = false
+
+[dependencies]
+smithay = { version = "0.7", default-features = false, features = ["backend_winit", "renderer_gl", "wayland_frontend", "desktop"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
