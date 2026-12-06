@@ -5,19 +5,31 @@
 pub enum BackendKind {
     /// A window inside the current desktop (Plasma). Safe for testing.
     Winit,
+    /// No window: draw a test scene to a PNG (or time it with `--bench`).
+    Offscreen,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Args {
     pub backend: BackendKind,
     /// A command to start once meniscus is running, given after `--`.
     pub startup: Vec<String>,
+    /// Offscreen only: which scene, where to save it, at what scale, and how
+    /// many frames to time instead of saving.
+    pub scene: String,
+    pub out: String,
+    pub scale: f64,
+    pub bench: Option<usize>,
 }
 
 /// Parse arguments (without the program name).
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut backend = BackendKind::Winit;
     let mut startup = Vec::new();
+    let mut scene = "one".to_string();
+    let mut out = "meniscus.png".to_string();
+    let mut scale = 1.0;
+    let mut bench = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -27,18 +39,44 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             }
             "--backend" => match iter.next().as_deref() {
                 Some("winit") => backend = BackendKind::Winit,
+                Some("offscreen") => backend = BackendKind::Offscreen,
                 Some(other) => return Err(format!("unknown backend: {other}")),
                 None => return Err("--backend needs a value".into()),
             },
+            "--scene" => scene = iter.next().ok_or("--scene needs a name")?,
+            "--out" => out = iter.next().ok_or("--out needs a path")?,
+            "--scale" => {
+                scale = iter
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v: &f64| *v > 0.0)
+                    .ok_or("--scale needs a positive number")?
+            }
+            "--bench" => {
+                bench = Some(
+                    iter.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--bench needs a frame count")?,
+                )
+            }
             "-h" | "--help" => return Err(usage()),
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
     }
-    Ok(Args { backend, startup })
+    Ok(Args {
+        backend,
+        startup,
+        scene,
+        out,
+        scale,
+        bench,
+    })
 }
 
 pub fn usage() -> String {
-    "usage: meniscus [--backend winit] [-- <command to start>]".into()
+    "usage: meniscus [--backend winit] [-- <command to start>]\n       \
+     meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES]"
+        .into()
 }
 
 #[cfg(test)]
@@ -60,6 +98,30 @@ mod tests {
     fn everything_after_double_dash_is_the_startup_command() {
         let a = p(&["--backend", "winit", "--", "kitty", "--hold"]).unwrap();
         assert_eq!(a.startup, vec!["kitty", "--hold"]);
+    }
+
+    #[test]
+    fn offscreen_options() {
+        let a = p(&[
+            "--backend",
+            "offscreen",
+            "--scene",
+            "stack",
+            "--out",
+            "x.png",
+            "--scale",
+            "2",
+            "--bench",
+            "50",
+        ])
+        .unwrap();
+        assert_eq!(a.backend, BackendKind::Offscreen);
+        assert_eq!(
+            (a.scene.as_str(), a.out.as_str(), a.scale, a.bench),
+            ("stack", "x.png", 2.0, Some(50))
+        );
+        assert!(p(&["--scale", "0"]).is_err());
+        assert!(p(&["--bench", "lots"]).is_err());
     }
 
     #[test]

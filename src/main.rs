@@ -20,6 +20,19 @@ fn main() {
 
     let result = match args.backend {
         BackendKind::Winit => backend::winit::run(&args),
+        BackendKind::Offscreen => match args.bench {
+            Some(frames) => backend::offscreen::bench(&args.scene, frames).map(|(median, p95)| {
+                println!(
+                    "{}: {frames} frames, median {median:.2} ms, 95th percentile {p95:.2} ms",
+                    args.scene
+                );
+            }),
+            None => backend::offscreen::screenshot(
+                &args.scene,
+                args.scale,
+                std::path::Path::new(&args.out),
+            ),
+        },
     };
     if let Err(err) = result {
         eprintln!("meniscus: {err}");

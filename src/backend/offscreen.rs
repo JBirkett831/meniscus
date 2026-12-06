@@ -1,0 +1,191 @@
+//! Drawing without a screen: renders a named scene on the GPU and saves it as
+//! a PNG, or times many frames of it. Used to check how drops look and how
+//! fast they draw, even when no display is available.
+
+use std::{path::Path, time::Instant};
+
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        egl::{EGLContext, EGLDevice, EGLDisplay},
+        renderer::{
+            Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            element::{
+                Kind,
+                solid::{SolidColorBuffer, SolidColorRenderElement},
+            },
+            gles::{GlesRenderer, GlesTexture},
+        },
+    },
+    utils::{Rectangle, Transform},
+};
+
+use crate::{
+    model::{Point, Size, drop::Drop},
+    shell::{
+        drops::{DropShaders, MeniscusElement},
+        render::PAGE,
+    },
+};
+
+/// A GLES renderer on the first GPU found, with no window.
+#[allow(unsafe_code)]
+pub fn gpu_renderer() -> Result<GlesRenderer, Box<dyn std::error::Error>> {
+    let device = EGLDevice::enumerate()?
+        .find(|d| d.try_get_render_node().ok().flatten().is_some())
+        .ok_or("no GPU render device found")?;
+    // SAFETY: the device was just handed to us by EGL's own enumeration and
+    // is moved into the display, which keeps it alive.
+    let display = unsafe { EGLDisplay::new(device)? };
+    let context = EGLContext::new(&display)?;
+    // SAFETY: the context is brand new, owned by the renderer from here on,
+    // and only ever used on this thread.
+    Ok(unsafe { GlesRenderer::new(context)? })
+}
+
+/// A stand-in app: a drop and the grey of its "window".
+pub struct FakeWindow {
+    pub drop: Drop,
+    pub grey: f32,
+}
+
+pub const SCENES: &[&str] = &["one", "sizes", "spread", "puddle", "stack"];
+
+/// Named test scenes on a 1920 x 1080 page, bottom window first.
+pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
+    let at = |x: f64, y: f64, w: f64, h: f64, grey: f32| FakeWindow {
+        drop: Drop::new(Point::new(x, y), Size::new(w, h)),
+        grey,
+    };
+    Some(match name {
+        "one" => vec![at(960.0, 540.0, 560.0, 360.0, 0.82)],
+        "sizes" => {
+            let aspect = 1.6;
+            let low = Drop::droplet_content(aspect).w;
+            let mut x = 40.0;
+            let mut out = Vec::new();
+            for w in [low, 60.0, 140.0, 260.0, 420.0] {
+                let d = Drop::new(Point::new(0.0, 540.0), Size::new(w, w / aspect));
+                let half = d.outline_half(page).w;
+                out.push(at(x + half, 540.0, w, w / aspect, 0.82));
+                x += 2.0 * half + 40.0;
+            }
+            out
+        }
+        "spread" => {
+            // 80% of the way from droplet to puddle: already spreading.
+            let low = Drop::droplet_content(1.6).w;
+            let high = Drop::puddle_content(1.6, page).w;
+            let w = low + (high - low) * 0.8;
+            vec![at(960.0, 540.0, w, w / 1.6, 0.82)]
+        }
+        "puddle" => vec![FakeWindow {
+            drop: Drop::new(Point::new(960.0, 540.0), Drop::puddle_content(1.6, page)),
+            grey: 0.82,
+        }],
+        "stack" => vec![
+            at(420.0, 330.0, 420.0, 280.0, 0.80),
+            at(700.0, 520.0, 520.0, 330.0, 0.75),
+            at(1250.0, 300.0, 300.0, 300.0, 0.85),
+            at(1500.0, 650.0, 380.0, 240.0, 0.78),
+            at(980.0, 760.0, 260.0, 180.0, 0.82),
+            at(300.0, 820.0, 200.0, 140.0, 0.70),
+            at(1700.0, 220.0, 90.0, 60.0, 0.80),
+            at(1100.0, 470.0, 640.0, 400.0, 0.88),
+            at(1600.0, 940.0, 40.0, 26.0, 0.80),
+            at(160.0, 140.0, 150.0, 220.0, 0.76),
+        ],
+        _ => return None,
+    })
+}
+
+/// What to draw for a scene, topmost first.
+pub fn scene_elements(
+    shaders: &DropShaders,
+    windows: &[FakeWindow],
+    page: Size,
+    scale: f64,
+) -> Vec<MeniscusElement> {
+    let mut out = Vec::new();
+    for w in windows.iter().rev() {
+        let o = w.drop.content_origin();
+        let buffer = SolidColorBuffer::new(
+            (
+                w.drop.content.w.round() as i32,
+                w.drop.content.h.round() as i32,
+            ),
+            [w.grey, w.grey, w.grey, 1.0],
+        );
+        let loc = smithay::utils::Point::<f64, smithay::utils::Logical>::from((o.x, o.y))
+            .to_physical_precise_round(scale);
+        out.push(MeniscusElement::Shader(shaders.over(&w.drop, page, scale)));
+        out.push(MeniscusElement::Solid(
+            SolidColorRenderElement::from_buffer(&buffer, loc, scale, 1.0, Kind::Unspecified),
+        ));
+        out.push(MeniscusElement::Shader(shaders.under(&w.drop, page, scale)));
+    }
+    out
+}
+
+/// Render `scene` at `scale` and save it to `out` as a PNG.
+pub fn screenshot(
+    scene_name: &str,
+    scale: f64,
+    out: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let page = Size::new(1920.0, 1080.0);
+    let windows = scene(scene_name, page)
+        .ok_or_else(|| format!("unknown scene {scene_name}; try {SCENES:?}"))?;
+    let mut renderer = gpu_renderer()?;
+    let shaders = DropShaders::get(&mut renderer)?;
+    let (w, h) = ((page.w * scale) as i32, (page.h * scale) as i32);
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
+    let elements = scene_elements(&shaders, &windows, page, scale);
+    let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
+    let pixels = {
+        let mut fb = renderer.bind(&mut texture)?;
+        let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
+        result.sync.wait()?;
+        let mapping = renderer.copy_framebuffer(
+            &fb,
+            Rectangle::from_size((w, h).into()),
+            Fourcc::Abgr8888,
+        )?;
+        renderer.map_texture(&mapping)?.to_vec()
+    };
+    write_png(out, w as u32, h as u32, &pixels)?;
+    Ok(())
+}
+
+/// Render `scene` `frames` times with full redraws; returns (median, p95) ms.
+pub fn bench(scene_name: &str, frames: usize) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+    let page = Size::new(1920.0, 1080.0);
+    let windows = scene(scene_name, page).ok_or("unknown scene")?;
+    let mut renderer = gpu_renderer()?;
+    let shaders = DropShaders::get(&mut renderer)?;
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (1920, 1080).into())?;
+    let mut times = Vec::with_capacity(frames);
+    for _ in 0..frames.max(1) {
+        // New elements each frame, so every frame is drawn in full.
+        let elements = scene_elements(&shaders, &windows, page, 1.0);
+        let mut damage = OutputDamageTracker::new((1920, 1080), 1.0, Transform::Normal);
+        let start = Instant::now();
+        let mut fb = renderer.bind(&mut texture)?;
+        let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
+        result.sync.wait()?;
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let pick = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
+    Ok((pick(0.5), pick(0.95)))
+}
+
+fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(rgba)?;
+    Ok(())
+}

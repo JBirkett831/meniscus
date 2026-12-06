@@ -5,7 +5,12 @@
 //! - `shell`: the Wayland side, which turns events into model calls and draws
 //!   what the model says.
 //! - `backend`: where pixels and input come from (a window inside Plasma for
-//!   now; no screen at all in tests).
+//!   now; no screen at all in tests; offscreen PNGs for checking the look).
+//!
+//! `unsafe` is denied everywhere. The only exceptions are Smithay's GPU setup
+//! calls in `backend/`, each marked `#[allow(unsafe_code)]` with a SAFETY note.
+
+#![deny(unsafe_code)]
 
 pub mod backend;
 pub mod cli;
