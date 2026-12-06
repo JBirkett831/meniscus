@@ -21,6 +21,14 @@ pub struct Mods {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     SpawnTerminal,
     CloseFocused,
@@ -30,6 +38,8 @@ pub enum Action {
     PutAway,
     /// Open or close the half-ring launcher.
     ToggleRing,
+    /// Focus the nearest drop that way.
+    Focus(Direction),
     Quit,
 }
 
@@ -40,6 +50,10 @@ pub mod keysym {
     pub const F: u32 = 0x0066;
     pub const M: u32 = 0x006d;
     pub const SPACE: u32 = 0x0020;
+    pub const LEFT: u32 = 0xff51;
+    pub const UP: u32 = 0xff52;
+    pub const RIGHT: u32 = 0xff53;
+    pub const DOWN: u32 = 0xff54;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +96,10 @@ impl Bindings {
             (false, keysym::F) => Some(Action::TogglePuddle),
             (false, keysym::M) => Some(Action::PutAway),
             (false, keysym::SPACE) => Some(Action::ToggleRing),
+            (false, keysym::LEFT) => Some(Action::Focus(Direction::Left)),
+            (false, keysym::RIGHT) => Some(Action::Focus(Direction::Right)),
+            (false, keysym::UP) => Some(Action::Focus(Direction::Up)),
+            (false, keysym::DOWN) => Some(Action::Focus(Direction::Down)),
             (true, keysym::E) => Some(Action::Quit),
             _ => None,
         }

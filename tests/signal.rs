@@ -679,3 +679,24 @@ fn a_broken_memory_file_is_ignored() {
     let page = snap.page.size();
     assert!(d.centre.x.is_finite() && d.centre.x >= 0.0 && d.centre.x <= page.w);
 }
+
+// ---- Focus by direction ----
+
+const KEY_LEFT: u32 = 105 + 8;
+const KEY_RIGHT: u32 = 106 + 8;
+
+#[test]
+fn alt_arrows_move_focus_to_the_nearest_drop_that_way() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client); // B is right of A, focused
+    assert_eq!(snap.page.focused(), Some(B));
+    meniscus.key(KEY_LEFTALT, true);
+    tap(&meniscus, KEY_RIGHT); // nothing further right
+    assert_eq!(meniscus.snapshot().page.focused(), Some(B));
+    tap(&meniscus, KEY_LEFT);
+    meniscus.key(KEY_LEFTALT, false);
+    let snap = eventually(&meniscus, |s| s.page.focused() == Some(A));
+    assert_eq!(snap.page.windows_bottom_to_top().last(), Some(&A), "raised");
+    assert_eq!(snap.keyboard_focus, Some(A));
+}

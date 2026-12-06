@@ -168,6 +168,31 @@ impl Page {
         }
     }
 
+    /// The nearest drop from `from` whose centre lies within 45° of `dir`
+    /// (beads don't count). Ties go to the one most nearly straight that way.
+    pub fn nearest(&self, from: WindowId, dir: bindings::Direction) -> Option<WindowId> {
+        use bindings::Direction::*;
+        let origin = self.drop(from)?.centre;
+        let (ux, uy) = match dir {
+            Left => (-1.0, 0.0),
+            Right => (1.0, 0.0),
+            Up => (0.0, -1.0),
+            Down => (0.0, 1.0),
+        };
+        self.stack
+            .iter()
+            .filter(|e| e.id != from)
+            .filter_map(|e| {
+                let (dx, dy) = (e.drop.centre.x - origin.x, e.drop.centre.y - origin.y);
+                let along = dx * ux + dy * uy;
+                let across = (dx * uy - dy * ux).abs();
+                // Within 45°: further along than across.
+                (along > 0.0 && across <= along).then(|| (e.id, along.hypot(across), across))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .map(|(id, _, _)| id)
+    }
+
     // ---- Wires ----
 
     pub fn signal(&self) -> &Signal {
@@ -761,6 +786,29 @@ mod tests {
         );
         let off = path.curve.at(0.5);
         assert_eq!(page.wire_at(Point::new(off.x, off.y - 20.0)), None);
+    }
+
+    #[test]
+    fn nearest_drop_in_a_direction() {
+        use bindings::Direction::*;
+        let mut page = Page::new(Size::new(4000.0, 3000.0));
+        let at = |page: &mut Page, id: u64, x: f64, y: f64| {
+            page.place(WindowId(id), Drop::new(Point::new(x, y), WIN));
+        };
+        at(&mut page, 1, 1000.0, 1000.0);
+        at(&mut page, 2, 1600.0, 1000.0); // right, far
+        at(&mut page, 3, 1300.0, 1250.0); // right and down: 40° off, nearer
+        at(&mut page, 4, 1000.0, 400.0); // straight up
+        at(&mut page, 5, 1200.0, 1500.0); // down-right, 68° off "right"
+        let from = WindowId(1);
+        assert_eq!(page.nearest(from, Right), Some(WindowId(3)));
+        assert_eq!(page.nearest(from, Up), Some(WindowId(4)));
+        assert_eq!(page.nearest(from, Down), Some(WindowId(5)));
+        assert_eq!(page.nearest(from, Left), None);
+        // Beads don't count.
+        page.put_away(WindowId(3));
+        assert_eq!(page.nearest(from, Right), Some(WindowId(2)));
+        assert_eq!(page.nearest(WindowId(9), Right), None);
     }
 
     /// Review focus 5: the model must stay free of Smithay.

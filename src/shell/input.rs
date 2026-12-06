@@ -157,6 +157,14 @@ impl MeniscusState {
                 }
             }
             Action::ToggleRing => self.toggle_ring(),
+            Action::Focus(dir) => {
+                if let Some(next) = self.page.focused().and_then(|f| self.page.nearest(f, dir)) {
+                    self.page.focus(next);
+                    self.sync_focus();
+                    let time = self.now_ms();
+                    self.refresh_pointer_focus(time);
+                }
+            }
             Action::Quit => self.quit(),
         }
     }
