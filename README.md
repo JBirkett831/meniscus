@@ -33,12 +33,23 @@ ends it. Apps started from inside it open inside meniscus.
 While nested, meniscus uses **Alt** for its shortcuts, because Plasma keeps the
 Super key for itself:
 
-| Key | Action |
+| Key or gesture | Action |
 |---|---|
+| Alt+Space, or click the bottom-left corner | Open the half-ring (type to filter, Return or click to launch, Esc to close) |
 | Alt+Return | Open a terminal (kitty) |
-| Alt+Q | Close the focused window |
-| Alt + left-drag | Move a window |
+| Alt+Q | Close the focused drop |
+| Alt+M | Put the focused drop away as a bead (click the bead to bring it back) |
+| Alt+F | Spread the focused drop into a puddle, or back |
+| Alt+arrows | Focus the nearest drop in that direction |
+| Alt + left-drag | Move a drop |
+| Alt + scroll, or scroll on the water ring | Resize a drop |
+| Drag from a drop's water ring to another drop | Draw a wire |
+| Alt + click on a wire | Cut it |
 | Alt+Shift+E | Quit meniscus |
+
+Apps that open other apps are wired to them automatically, and so are dialogs
+to their windows. Each app's drop opens where it was last time (kept in
+`~/.local/state/meniscus/drops`).
 
 ## Checks
 
