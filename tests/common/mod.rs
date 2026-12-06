@@ -127,6 +127,9 @@ pub struct State {
     pub tokens: HashMap<ObjectId, String>,
 }
 
+/// A lock surface and the size it was configured to.
+pub type LockedOutput = (WlSurface, (u32, u32));
+
 pub struct Client {
     pub conn: Connection,
     pub queue: EventQueue<State>,
@@ -264,6 +267,48 @@ impl Client {
         (lock, surface)
     }
 
+    /// Every monitor meniscus offers, in the order it offers them.
+    pub fn outputs(&mut self) -> Vec<WlOutput> {
+        let names: Vec<(u32, u32)> = self.globals.contents().with_list(|list| {
+            list.iter()
+                .filter(|g| g.interface == "wl_output")
+                .map(|g| (g.name, g.version.min(4)))
+                .collect()
+        });
+        let outputs = names
+            .into_iter()
+            .map(|(name, version)| self.globals.registry().bind(name, version, &self.qh, ()))
+            .collect();
+        self.roundtrip();
+        outputs
+    }
+
+    /// Lock the session with a lock surface on every monitor, as swaylock
+    /// does. Returns the lock and each surface with its configured size.
+    pub fn lock_every_output(&mut self) -> (ExtSessionLockV1, Vec<LockedOutput>) {
+        let manager: ExtSessionLockManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("ext_session_lock_manager_v1");
+        let outputs = self.outputs();
+        let lock = manager.lock(&self.qh, ());
+        self.roundtrip();
+        let mut surfaces = Vec::new();
+        for output in &outputs {
+            let surface = self.compositor.create_surface(&self.qh, ());
+            let _lock_surface = lock.get_lock_surface(&surface, output, &self.qh, ());
+            self.roundtrip();
+            let size = *self
+                .state
+                .lock_sizes
+                .last()
+                .expect("no lock surface configure");
+            self.attach_buffer(&surface, size.0 as i32, size.1 as i32);
+            surfaces.push((surface, size));
+        }
+        (lock, surfaces)
+    }
+
     /// Ask to hear when the seat has been idle for `ms`.
     pub fn idle_notification(&mut self, seat: &WlSeat, ms: u32) -> ExtIdleNotificationV1 {
         let notifier: ExtIdleNotifierV1 = self
@@ -315,19 +360,29 @@ impl Client {
         meniscus: &Headless,
         region: Option<(i32, i32, i32, i32)>,
     ) -> Option<(u32, u32, Vec<u8>)> {
+        let output: WlOutput = self.globals.bind(&self.qh, 1..=4, ()).expect("wl_output");
+        self.copy_output(meniscus, &output, region)
+    }
+
+    /// Like `copy_screen`, of one monitor.
+    pub fn copy_output(
+        &mut self,
+        meniscus: &Headless,
+        output: &WlOutput,
+        region: Option<(i32, i32, i32, i32)>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
         use std::os::unix::fs::FileExt;
         let manager: ZwlrScreencopyManagerV1 = self
             .globals
             .bind(&self.qh, 1..=3, ())
             .expect("zwlr_screencopy_manager_v1");
-        let output: WlOutput = self.globals.bind(&self.qh, 1..=4, ()).expect("wl_output");
         self.state.copy_buffer = None;
         self.state.copy_ready = false;
         self.state.copy_failed = false;
         let frame = match region {
-            None => manager.capture_output(0, &output, &self.qh, ()),
+            None => manager.capture_output(0, output, &self.qh, ()),
             Some((x, y, w, h)) => {
-                manager.capture_output_region(0, &output, x, y, w, h, &self.qh, ())
+                manager.capture_output_region(0, output, x, y, w, h, &self.qh, ())
             }
         };
         self.roundtrip();

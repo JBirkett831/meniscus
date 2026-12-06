@@ -91,23 +91,23 @@ impl MeniscusState {
             .and_then(|w| w.toplevel().and_then(|t| t.parent()))
             .and_then(|p| self.window_id_for_surface(&p));
         if let Some(parent) = parent
-            && self.page.link(parent, id, WireKind::Parent)
+            && self.desk.link(parent, id, WireKind::Parent)
         {
             self.needs_redraw = true;
         }
     }
 
     fn link_and_focus(&mut self, source: WindowId, target: WindowId, kind: WireKind) {
-        if self.page.link(source, target, kind) {
+        if self.desk.link(source, target, kind) {
             tracing::info!(?source, ?target, "wired");
         }
         if kind == WireKind::Opened {
             self.start_travel(source, target);
         }
-        if self.page.is_away(target) {
+        if self.desk.is_away(target) {
             self.restore(target);
         }
-        self.page.focus(target);
+        self.desk.focus(target);
         self.sync_focus();
     }
 }
@@ -163,7 +163,7 @@ impl MeniscusState {
     /// A new window that no token linked: if an app on the page started its
     /// process (say, `firefox &` typed in kitty), wire them.
     pub(crate) fn link_by_ancestry(&mut self, id: WindowId) {
-        if self.page.signal().partners(id).next().is_some() {
+        if !self.desk.partners(id).is_empty() {
             return;
         }
         let Some(pid) = self.window_pid(id) else {
@@ -171,7 +171,7 @@ impl MeniscusState {
         };
         // The topmost window of each other process on the page.
         let mut owners = std::collections::HashMap::new();
-        for other in self.page.windows_bottom_to_top() {
+        for other in self.desk.windows_bottom_to_top() {
             if other == id {
                 continue;
             }

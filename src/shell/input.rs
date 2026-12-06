@@ -172,15 +172,15 @@ impl MeniscusState {
             Action::SpawnTerminal => self.spawn(&["kitty".to_string()]),
             Action::CloseFocused => self.close_focused(),
             Action::TogglePuddle => {
-                if let Some(id) = self.page.focused() {
-                    self.page.toggle_puddle(id);
+                if let Some(id) = self.desk.focused() {
+                    self.desk.toggle_puddle(id);
                     self.needs_redraw = true;
                     let time = self.now_ms();
                     self.refresh_pointer_focus(time);
                 }
             }
             Action::PutAway => {
-                if let Some(id) = self.page.focused() {
+                if let Some(id) = self.desk.focused() {
                     self.put_away(id);
                 }
             }
@@ -189,8 +189,8 @@ impl MeniscusState {
                 if self.layer_focus.take().is_some() {
                     self.sync_focus();
                 }
-                if let Some(next) = self.page.focused().and_then(|f| self.page.nearest(f, dir)) {
-                    self.page.focus(next);
+                if let Some(next) = self.desk.focused().and_then(|f| self.desk.nearest(f, dir)) {
+                    self.desk.focus(next);
                     self.sync_focus();
                     let time = self.now_ms();
                     self.refresh_pointer_focus(time);
@@ -209,8 +209,11 @@ impl MeniscusState {
     /// The pointer moved to `pos` on the page.
     pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
         self.user_active();
-        let page = self.page.size();
-        let pos: Point<f64, Logical> = (pos.x.clamp(0.0, page.w), pos.y.clamp(0.0, page.h)).into();
+        // Kept on a monitor (gaps between monitors of different heights too).
+        let kept = self
+            .desk
+            .clamp_point(crate::model::Point::new(pos.x, pos.y));
+        let pos: Point<f64, Logical> = (kept.x, kept.y).into();
         // How far the device moved, whatever the pointer may do.
         let moved = pos - self.input.raw_pointer;
         self.input.raw_pointer = pos;
@@ -247,7 +250,7 @@ impl MeniscusState {
         }
 
         if let Some(id) = self.input.drag {
-            self.page.move_by(id, delta.x, delta.y);
+            self.desk.move_by(id, delta.x, delta.y);
             self.needs_redraw = true;
             return;
         }
@@ -339,11 +342,11 @@ impl MeniscusState {
             if !pressed && button == BTN_LEFT {
                 self.input.wiring = None;
                 self.input.focus_only.remove(&button);
-                if let Some(to) = self.page.window_at(crate::model::Point::new(
+                if let Some(to) = self.desk.window_at(crate::model::Point::new(
                     self.input.pointer.x,
                     self.input.pointer.y,
                 )) {
-                    if self.page.link(from, to, WireKind::Manual) {
+                    if self.desk.link(from, to, WireKind::Manual) {
                         tracing::info!(?from, ?to, "wired by hand");
                     } else {
                         tracing::info!(?from, ?to, "no wire: same drop or already wired");
@@ -376,7 +379,7 @@ impl MeniscusState {
             let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
             // A click in the bottom-left corner (not on an app) opens the ring.
             if button == BTN_LEFT
-                && crate::model::ring::in_corner(p, self.page.size())
+                && crate::model::ring::in_corner(p, self.desk.primary_size())
                 && self
                     .hit(self.input.pointer)
                     .is_none_or(|h| h.surface.is_none())
@@ -385,7 +388,7 @@ impl MeniscusState {
                 self.open_ring();
                 return;
             }
-            if let Some(bead) = self.page.bead_at(p) {
+            if let Some(bead) = self.desk.bead_at(p) {
                 if button == BTN_LEFT {
                     self.restore(bead);
                 }
@@ -398,8 +401,8 @@ impl MeniscusState {
                 && self.hit(self.input.pointer).is_none()
             {
                 let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
-                if let Some((a, b)) = self.page.wire_at(p) {
-                    self.page.cut(a, b);
+                if let Some((a, b)) = self.desk.wire_at(p) {
+                    self.desk.cut(a, b);
                     tracing::info!(?a, ?b, "wire cut");
                     self.needs_redraw = true;
                 }
@@ -417,15 +420,15 @@ impl MeniscusState {
                     self.sync_focus();
                 }
                 if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
-                    self.page.focus(id);
+                    self.desk.focus(id);
                     self.sync_focus();
                     self.input.drag = Some(id);
                     return;
                 }
-                if self.page.focused() != Some(id)
-                    || self.page.windows_bottom_to_top().last() != Some(&id)
+                if self.desk.focused() != Some(id)
+                    || self.desk.windows_bottom_to_top().last() != Some(&id)
                 {
-                    self.page.focus(id);
+                    self.desk.focus(id);
                     self.sync_focus();
                 }
                 // A left press on the water starts drawing a wire (it only
@@ -506,7 +509,7 @@ impl MeniscusState {
             && let Some(hit) = self.hit(self.input.pointer)
         {
             let tiny = self
-                .page
+                .desk
                 .drop(hit.id)
                 .is_some_and(|d| d.content.w < TINY_DROP);
             let resize = hit.region == Region::Water
@@ -516,7 +519,7 @@ impl MeniscusState {
             if resize {
                 let notches = scroll_notches(&frame);
                 if notches != 0.0 {
-                    self.page.resize_by_notches(hit.id, notches);
+                    self.desk.resize_by_notches(hit.id, notches);
                     self.needs_redraw = true;
                     self.refresh_pointer_focus(frame.time);
                 }

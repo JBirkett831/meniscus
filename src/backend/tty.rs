@@ -2,9 +2,10 @@
 //! screen.
 //!
 //! libseat (through logind) hands meniscus the screen and input devices and
-//! takes them back on console switches and exit. The first GPU found by udev
-//! drives the first connected monitor (DRM/KMS, GBM buffers, frames paced by
-//! the monitor's vblank); libinput gives keyboard, touchpad and mouse.
+//! takes them back on console switches and exit. The GPU with a screen
+//! drives every connected monitor (DRM/KMS, GBM buffers, each monitor's
+//! frames paced by its own vblank), following them as they are plugged in
+//! and out; libinput gives keyboard, touchpad and mouse.
 //!
 //! Logs go to `$XDG_STATE_HOME/meniscus/meniscus.log`: a console showing
 //! graphics can't show them.
@@ -37,7 +38,7 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{ImportDma, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
-        udev::{all_gpus, primary_gpu},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     input::pointer::AxisFrame,
     reexports::{
@@ -56,8 +57,14 @@ use crate::{
     shell::{MeniscusState, drops::MeniscusElement, render::PAGE},
 };
 
-type Output =
+type Drm =
     DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type Manager = DrmOutputManager<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    (),
+    DrmDeviceFd,
+>;
 
 /// Where the log goes.
 pub fn log_path() -> Option<PathBuf> {
@@ -227,22 +234,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let renderer = unsafe { GlesRenderer::new(context)? };
     let renderer = Rc::new(RefCell::new(renderer));
 
-    let Monitor {
-        connector,
-        crtc,
-        mode,
-        size_mm,
-    } = pick_monitor(&drm)?;
-    let (w, h) = mode.size();
-    let scale = pick_scale(w as u32, size_mm.0);
-    tracing::info!(?connector, w, h, scale, "monitor");
+    let monitors = connected_monitors(&drm)?;
+    let first = monitors.first().ok_or("no connected monitor")?;
+    let (w, h) = first.mode.size();
+    tracing::info!(monitors = monitors.len(), "monitors found");
 
     let render_formats = renderer
         .borrow_mut()
         .egl_context()
         .dmabuf_render_formats()
         .clone();
-    let mut manager = DrmOutputManager::new(
+    let manager = DrmOutputManager::new(
         drm,
         GbmAllocator::new(
             gbm.clone(),
@@ -258,6 +260,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         ],
         render_formats,
     );
+    let manager = Rc::new(RefCell::new(manager));
 
     let mut state = MeniscusState::new(
         &mut event_loop,
@@ -266,7 +269,6 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         (w as i32, h as i32),
         true,
     )?;
-    state.set_output_mode((w as i32, h as i32), scale);
     state.draw_cursor = true;
     state.use_memory_file(crate::shell::memory::default_path());
     state.advertise_dmabuf(&display, &renderer.borrow());
@@ -285,43 +287,67 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }));
     }
 
-    let output: Rc<RefCell<Output>> = Rc::new(RefCell::new(
-        manager
-            .initialize_output::<GlesRenderer, MeniscusElement>(
-                crtc,
-                mode,
-                &[connector],
-                &state.output,
-                None,
-                &mut renderer.borrow_mut(),
-                &DrmOutputRenderElements::default(),
-            )
-            .map_err(|e| format!("could not light up the monitor: {e:?}"))?,
-    ));
-    let manager = Rc::new(RefCell::new(manager));
-    let frame_pending = Rc::new(RefCell::new(false));
+    // Every connected monitor, the built-in one first (it is the first
+    // page, where the launcher ring and notifications live).
+    let screens: Rc<RefCell<Vec<Screen>>> = Rc::new(RefCell::new(Vec::new()));
+    for monitor in &monitors {
+        connect_screen(
+            &mut state,
+            &mut manager.borrow_mut(),
+            &mut renderer.borrow_mut(),
+            &mut screens.borrow_mut(),
+            monitor,
+        );
+    }
+    if screens.borrow().is_empty() {
+        return Err("could not light up any monitor".into());
+    }
     let active = Rc::new(RefCell::new(true));
-    let mut failed_flips: u32 = 0;
     // Time to draw each shown frame (CPU side, with the GL calls), logged
     // every 10 s while drawing: the spec's frame-time check on the hardware.
     let mut draw_ms: Vec<f64> = Vec::new();
     let mut stats_since = Instant::now();
 
-    // Vblank: the last frame is on screen, so another may be drawn.
+    // Vblank: a monitor's last frame is on screen, so it may take another.
     {
-        let output = output.clone();
-        let pending = frame_pending.clone();
+        let screens = screens.clone();
         event_loop
             .handle()
             .insert_source(drm_notifier, move |event, _, state| match event {
-                DrmEvent::VBlank(_) => {
-                    if let Err(err) = output.borrow_mut().frame_submitted() {
-                        tracing::warn!(?err, "frame not submitted");
+                DrmEvent::VBlank(crtc) => {
+                    {
+                        let mut screens = screens.borrow_mut();
+                        if let Some(screen) = screens.iter_mut().find(|s| s.crtc == crtc) {
+                            if let Err(err) = screen.output.frame_submitted() {
+                                tracing::warn!(?err, "frame not submitted");
+                            }
+                            screen.pending = false;
+                        }
                     }
-                    *pending.borrow_mut() = false;
                     state.send_frames();
                 }
                 DrmEvent::Error(err) => tracing::warn!(?err, "DRM error"),
+            })?;
+    }
+
+    // Monitors plugged in or out.
+    {
+        let device_id = manager.borrow().device().device_id();
+        let (manager, renderer, screens) = (manager.clone(), renderer.clone(), screens.clone());
+        let udev = UdevBackend::new(&seat)?;
+        event_loop
+            .handle()
+            .insert_source(udev, move |event, _, state| {
+                if let UdevEvent::Changed { device_id: changed } = event
+                    && changed == device_id
+                {
+                    rescan(
+                        state,
+                        &mut manager.borrow_mut(),
+                        &mut renderer.borrow_mut(),
+                        &mut screens.borrow_mut(),
+                    );
+                }
             })?;
     }
 
@@ -365,7 +391,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     if let Err(err) = manager.borrow_mut().activate(false) {
                         tracing::warn!(?err, "could not take the screen back");
                     }
-                    output.borrow().reset_buffers();
+                    for screen in screens.borrow_mut().iter_mut() {
+                        screen.output.reset_buffers();
+                        screen.pending = false;
+                    }
+                    // Monitors may have come or gone while away.
+                    rescan(
+                        &mut state,
+                        &mut manager.borrow_mut(),
+                        &mut renderer.borrow_mut(),
+                        &mut screens.borrow_mut(),
+                    );
                     *active.borrow_mut() = true;
                     state.needs_redraw = true;
                 }
@@ -375,58 +411,82 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         if !state.running {
             break;
         }
-        let ready = *active.borrow() && !*frame_pending.borrow();
-        if !ready || !state.needs_redraw {
+        if !*active.borrow() {
             continue;
         }
-        let mut shown = true;
-        let started = Instant::now();
+        if state.needs_redraw {
+            for screen in screens.borrow_mut().iter_mut() {
+                screen.dirty = true;
+            }
+        }
+        let mut retry = false;
+        let mut unchanged = false;
         {
-            // The renderer is borrowed only for drawing: apps' buffers are
-            // imported through it while the display is dispatched below.
+            // Borrowed only for drawing: apps' buffers are imported through
+            // the renderer while the display is dispatched below, and the
+            // vblank handler takes the screens.
+            let mut screens = screens.borrow_mut();
             let mut guard = renderer.borrow_mut();
             let renderer: &mut GlesRenderer = &mut guard;
-            let elements = state.render_elements(renderer, scale);
-            let result =
-                output
-                    .borrow_mut()
-                    .render_frame(renderer, &elements, PAGE, FrameFlags::DEFAULT);
-            match result {
-                Ok(frame) if !frame.is_empty => {
-                    // Bind first: a borrow in the match scrutinee would live
-                    // through the arms, and the error arm borrows again.
-                    let queued = output.borrow_mut().queue_frame(());
-                    match queued {
+            for screen in screens
+                .iter_mut()
+                .filter(|s| s.dirty && !s.pending && s.connected)
+            {
+                let started = Instant::now();
+                let elements = state.render_monitor(renderer, &screen.name, screen.scale);
+                let result =
+                    screen
+                        .output
+                        .render_frame(renderer, &elements, PAGE, FrameFlags::DEFAULT);
+                match result {
+                    Ok(frame) if !frame.is_empty => match screen.output.queue_frame(()) {
                         Ok(()) => {
-                            if failed_flips > 0 {
-                                tracing::info!(failed_flips, "the screen took a frame again");
-                                failed_flips = 0;
+                            if screen.failed_flips > 0 {
+                                tracing::info!(
+                                    screen = screen.name,
+                                    failed_flips = screen.failed_flips,
+                                    "the screen took a frame again"
+                                );
+                                screen.failed_flips = 0;
                             }
-                            *frame_pending.borrow_mut() = true;
+                            screen.pending = true;
+                            screen.dirty = false;
                             draw_ms.push(started.elapsed().as_secs_f64() * 1000.0);
                         }
                         Err(err) => {
                             // Usually "busy" just after the monitor is lit up
                             // (Apple's display controller takes a moment). The
                             // frame is lost: redraw all of it shortly.
-                            if failed_flips == 0 {
-                                tracing::warn!(?err, "could not show the frame; retrying");
+                            if screen.failed_flips == 0 {
+                                tracing::warn!(
+                                    screen = screen.name,
+                                    ?err,
+                                    "could not show the frame; retrying"
+                                );
                             }
-                            failed_flips += 1;
-                            output.borrow_mut().reset_buffers();
-                            shown = false;
+                            screen.failed_flips += 1;
+                            screen.output.reset_buffers();
+                            retry = true;
                         }
+                    },
+                    Ok(_) => {
+                        // Nothing changed on this screen.
+                        screen.dirty = false;
+                        unchanged = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!(screen = screen.name, ?err, "rendering failed");
+                        screen.dirty = false;
                     }
                 }
-                Ok(_) => {
-                    // Nothing changed on screen; apps may still want frames.
-                    state.send_frames();
-                }
-                Err(err) => tracing::warn!(?err, "rendering failed"),
             }
             if state.has_copies() {
                 state.serve_copies(Some(renderer));
             }
+        }
+        if unchanged {
+            // Apps may still want frames.
+            state.send_frames();
         }
         if stats_since.elapsed() >= Duration::from_secs(10) {
             if !draw_ms.is_empty() {
@@ -439,8 +499,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             }
             stats_since = Instant::now();
         }
-        state.needs_redraw = !shown || state.is_animating();
-        if !shown {
+        state.needs_redraw = retry
+            || state.is_animating()
+            || screens.borrow().iter().any(|s| s.dirty && s.connected);
+        if retry {
             std::thread::sleep(Duration::from_millis(8));
         }
         state.dispatch(&mut display);
@@ -450,18 +512,37 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// A connected monitor: its connector, a CRTC to drive it, its preferred
-/// mode and its physical size (mm).
-struct Monitor {
+/// A monitor being driven.
+struct Screen {
+    /// Its output's name (the first monitor's is the session's first output).
+    name: String,
     connector: connector::Handle,
     crtc: crtc::Handle,
-    mode: smithay::reexports::drm::control::Mode,
-    size_mm: (u32, u32),
+    scale: f64,
+    output: Drm,
+    /// A frame is queued and its vblank hasn't come yet.
+    pending: bool,
+    /// Something may have changed on it since its last frame.
+    dirty: bool,
+    failed_flips: u32,
+    /// False once unplugged (only the first monitor is kept then).
+    connected: bool,
 }
 
-/// The first connected monitor.
-fn pick_monitor(drm: &DrmDevice) -> Result<Monitor, Box<dyn std::error::Error>> {
+/// A connected monitor: its connector and name, its preferred mode, its
+/// physical size (mm) and the CRTCs that can drive it.
+struct Monitor {
+    connector: connector::Handle,
+    name: String,
+    mode: smithay::reexports::drm::control::Mode,
+    size_mm: (u32, u32),
+    crtcs: Vec<crtc::Handle>,
+}
+
+/// Every connected monitor, built-in ones (eDP, LVDS, DSI) first.
+fn connected_monitors(drm: &DrmDevice) -> Result<Vec<Monitor>, Box<dyn std::error::Error>> {
     let resources = drm.resource_handles()?;
+    let mut out = Vec::new();
     for &handle in resources.connectors() {
         let info = drm.get_connector(handle, false)?;
         if info.state() != connector::State::Connected {
@@ -476,22 +557,155 @@ fn pick_monitor(drm: &DrmDevice) -> Result<Monitor, Box<dyn std::error::Error>> 
         else {
             continue;
         };
-        let crtc = info
+        let crtcs = info
             .encoders()
             .iter()
             .filter_map(|e| drm.get_encoder(*e).ok())
             .flat_map(|e| resources.filter_crtcs(e.possible_crtcs()))
-            .next();
-        if let Some(crtc) = crtc {
-            return Ok(Monitor {
-                connector: handle,
+            .collect();
+        out.push(Monitor {
+            connector: handle,
+            name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
+            mode,
+            size_mm: info.size().unwrap_or((0, 0)),
+            crtcs,
+        });
+    }
+    out.sort_by_key(|m| !is_built_in(&m.name));
+    Ok(out)
+}
+
+/// The laptop's own panel, not a plugged-in monitor.
+fn is_built_in(connector: &str) -> bool {
+    ["eDP", "LVDS", "DSI"]
+        .iter()
+        .any(|p| connector.starts_with(&format!("{p}-")))
+}
+
+/// Light up `monitor` and add it to the desk. The first screen is the
+/// session's first output; later ones are new monitors to its right.
+fn connect_screen(
+    state: &mut MeniscusState,
+    manager: &mut Manager,
+    renderer: &mut GlesRenderer,
+    screens: &mut Vec<Screen>,
+    monitor: &Monitor,
+) {
+    // A monitor coming back replaces its old entry (and is the first page
+    // again if it was).
+    let first_name = state.output.name();
+    let old = screens
+        .iter()
+        .position(|s| s.connector == monitor.connector);
+    let first = screens.is_empty() || old.is_some_and(|i| screens[i].name == first_name);
+    if let Some(i) = old {
+        screens.remove(i);
+    }
+    let Some(crtc) = monitor
+        .crtcs
+        .iter()
+        .copied()
+        .find(|c| !screens.iter().any(|s| s.crtc == *c))
+    else {
+        tracing::warn!(monitor = monitor.name, "no free display controller for it");
+        return;
+    };
+    let (w, h) = monitor.mode.size();
+    let scale = pick_scale(w as u32, monitor.size_mm.0);
+    let size = (w as i32, h as i32);
+    let output = if first {
+        state.set_output_mode(size, scale);
+        state.output.clone()
+    } else {
+        state.add_monitor(&monitor.name, size, scale)
+    };
+    tracing::info!(
+        monitor = monitor.name,
+        output = output.name(),
+        w,
+        h,
+        scale,
+        "monitor"
+    );
+    let lit = manager.initialize_output::<GlesRenderer, MeniscusElement>(
+        crtc,
+        monitor.mode,
+        &[monitor.connector],
+        &output,
+        None,
+        renderer,
+        &DrmOutputRenderElements::default(),
+    );
+    match lit {
+        Ok(drm_output) => {
+            screens.push(Screen {
+                name: output.name(),
+                connector: monitor.connector,
                 crtc,
-                mode,
-                size_mm: info.size().unwrap_or((0, 0)),
+                scale,
+                output: drm_output,
+                pending: false,
+                dirty: true,
+                failed_flips: 0,
+                connected: true,
             });
+            state.needs_redraw = true;
+        }
+        Err(err) => {
+            tracing::warn!(
+                monitor = monitor.name,
+                ?err,
+                "could not light up the monitor"
+            );
+            if !first {
+                state.remove_monitor(&output.name());
+            }
         }
     }
-    Err("no connected monitor".into())
+}
+
+/// Monitors were plugged in or out: follow.
+fn rescan(
+    state: &mut MeniscusState,
+    manager: &mut Manager,
+    renderer: &mut GlesRenderer,
+    screens: &mut Vec<Screen>,
+) {
+    let monitors = match connected_monitors(manager.device()) {
+        Ok(m) => m,
+        Err(err) => {
+            tracing::warn!(?err, "could not list the monitors");
+            return;
+        }
+    };
+    let first = state.output.name();
+    screens.retain_mut(|s| {
+        let still = monitors.iter().any(|m| m.connector == s.connector);
+        if still {
+            s.connected = true;
+            return true;
+        }
+        if s.name == first {
+            // Its page stays (the ring and notifications live there); its
+            // drops can be dragged off once it's back, or another monitor
+            // shows them when plugged in.
+            if s.connected {
+                tracing::warn!(screen = s.name, "the first monitor went away");
+            }
+            s.connected = false;
+            return true;
+        }
+        state.remove_monitor(&s.name);
+        false
+    });
+    for monitor in &monitors {
+        let known = screens
+            .iter()
+            .any(|s| s.connector == monitor.connector && s.connected);
+        if !known {
+            connect_screen(state, manager, renderer, screens, monitor);
+        }
+    }
 }
 
 fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBackend>) {
@@ -516,7 +730,7 @@ fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBacken
             state.pointer_motion(to.into(), event.time_msec());
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            let page = state.page.size();
+            let page = state.desk.primary_size();
             let p =
                 event.position_transformed((page.w.round() as i32, page.h.round() as i32).into());
             state.pointer_motion(p, event.time_msec());
@@ -568,6 +782,16 @@ mod tests {
         assert_eq!(pick_scale(1920, 527), 1.0, "24 inch 1080p (92 dpi)");
         assert_eq!(pick_scale(3840, 597), 1.5, "27 inch 4K (163 dpi)");
         assert_eq!(pick_scale(1920, 0), 1.0, "unknown size");
+    }
+
+    #[test]
+    fn the_built_in_panel_comes_first() {
+        assert!(is_built_in("eDP-1"));
+        assert!(is_built_in("LVDS-1"));
+        assert!(is_built_in("DSI-1"));
+        assert!(!is_built_in("DP-1"));
+        assert!(!is_built_in("HDMI-A-1"));
+        assert!(!is_built_in("eDPX-1"));
     }
 
     #[test]

@@ -87,8 +87,8 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
   - Focus moves across pages.
   - Memory remembers the monitor name.
   - Everything from M1–M4 still holds on each page.
-- [ ] **Step 2:** implement, and keep the single-page API working for the nested backend (one page).
-- [ ] **Step 3:** gates, commit.
+- [x] **Step 2:** implement, and keep the single-page API working for the nested backend (one page).
+- [x] **Step 3:** gates, commit.
 
 ### Task 7: The hardware backend (`--backend tty`)
 
@@ -171,3 +171,10 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
   - Result: the screen shows, kitty and the half-ring launcher work.
 - **Task 7 Step 4, first numbers (2026-12-06, offscreen on the Mac's GPU with Plasma running):** 10 drops (`--scene stack --bench 600`), at 2560×1440 and 2844×1600 pixels: median 2.9–3.8 ms, 95th percentile 4.2–4.75 ms. The median is under the spec's 4 ms and the 95th percentile is just over it; all of it is far inside a 16.7 ms frame. The timing includes CPU work and waiting for the GPU, and Plasma shares the GPU. `--bench` now honours `--scale`. The hardware backend logs "frame draw time (ms)" every 10 s while drawing, so the next login-screen run gives the real figure.
 - **Task 6, model done (2026-12-06):** `model::Desk` holds one `Page` per monitor, side by side in desk coordinates; `Page` is unchanged, so every M1–M4 rule still holds on each page. New windows open on the page under the pointer (or the nearest page, from a gap). A drop dragged so its centre lands on another monitor moves to that page. Focus and Super+arrows work across pages. A removed monitor's drops, beads and wires move to the first remaining page, in free space; the last monitor is never removed. Memory keeps an optional sixth column, the monitor name (old files still read). **Decided here (the owner can change either):** wires hang within one page, so a drop dragged to another monitor leaves its wires behind (cut); a window opened by another goes beside its opener, on the opener's page. Still to do: the shell and the hardware backend use the `Desk` (one output per monitor). Until then the hardware backend drives the built-in screen only.
+- **Task 6 done (2026-12-06):**
+  - The shell uses the `Desk`: one Wayland output per monitor; drawing, input, the cursor, the lock screen and screencopy all work per monitor.
+  - The hardware backend drives every connected monitor (built-in one first, each paced by its own vblank) and follows plugging in and out through udev. If the first monitor goes away, its page stays.
+  - Checked: nested (one page) live in Plasma, offscreen with kitty, and `tests/monitors.rs`. **Not yet run on the Mac's screen**, and a second monitor has never been plugged in.
+- **Owner run, 2026-12-06 15:20 ("it crashed"):** it didn't crash. The screen was black and the owner pressed the power key; meniscus didn't hold logind's power-key lock, so the Mac powered off.
+  - The black screen was probably the idle lock: `swaylock -c 000000` is pure black until you type. The ring now always shows (`--indicator-idle-visible -F`).
+  - As the session, meniscus now holds the `handle-power-key` lock (a `systemd-inhibit` helper), and the power key sleeps the Mac.

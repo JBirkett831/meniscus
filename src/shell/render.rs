@@ -22,7 +22,7 @@ use super::{
     MeniscusState,
     drops::{ClippedSurface, DropShaders, MeniscusElement},
 };
-use crate::model::{Drop, Size, motion::Look};
+use crate::model::{Drop, Point, Size, motion::Look};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art).
 pub const PAGE: Color32F = Color32F::new(
@@ -49,7 +49,8 @@ pub(crate) struct CachedDrop {
     over: PixelShaderElement,
 }
 
-/// A wire's pieces, reused while the wire doesn't move: (curve, scale bits).
+/// A wire's pieces, reused while the wire doesn't move: (curve on its
+/// monitor, scale bits).
 pub(crate) type CachedWire = ((crate::model::Curve, u64), Vec<PixelShaderElement>);
 
 impl MeniscusState {
@@ -97,6 +98,7 @@ impl MeniscusState {
         shown: Drop,
         alpha: f32,
         mini: Option<f64>,
+        page: Size,
         scale: f64,
     ) -> Vec<MeniscusElement> {
         let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
@@ -105,7 +107,6 @@ impl MeniscusState {
         if alpha <= 0.0 {
             return Vec::new();
         }
-        let page = self.page.size();
         let origin = drop.content_origin();
         let loc = smithay::utils::Point::<i32, smithay::utils::Logical>::from((
             origin.x.round() as i32,
@@ -157,10 +158,24 @@ impl MeniscusState {
             .collect()
     }
 
-    /// Everything to draw, topmost first (the order Smithay's damage tracker wants).
+    /// Everything to draw on the first monitor, topmost first.
     pub fn render_elements(
         &mut self,
         renderer: &mut GlesRenderer,
+        scale: f64,
+    ) -> Vec<MeniscusElement> {
+        let name = self.output.name();
+        self.render_monitor(renderer, &name, scale)
+    }
+
+    /// Everything to draw on monitor `name`, topmost first (the order
+    /// Smithay's damage tracker wants), in that monitor's pixels. Drops are
+    /// drawn wherever they reach, so one hanging over the edge of its page
+    /// shows on the next monitor too.
+    pub fn render_monitor(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        name: &str,
         scale: f64,
     ) -> Vec<MeniscusElement> {
         let shaders = match DropShaders::get(renderer) {
@@ -173,13 +188,24 @@ impl MeniscusState {
                 None
             }
         };
-        let page = self.page.size();
+        let Some(monitor) = self.desk.monitors().iter().find(|m| m.name == name) else {
+            return Vec::new();
+        };
+        let (origin, size) = (monitor.origin, monitor.page.size());
+        let first = name == self.output.name();
+        let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
+        let on = |d: Drop| Drop::new(at(d.centre), d.content);
+        let shift = |c: &crate::model::Curve| crate::model::Curve {
+            from: at(c.from),
+            control: at(c.control),
+            to: at(c.to),
+        };
         let now = self.motion_now();
         // The pointer (when meniscus draws it) is above everything, locked or not.
-        let mut elements = self.cursor_elements(renderer, scale);
+        let mut elements = self.cursor_elements(renderer, scale, origin);
         // Locked: the lock screen over black, and nothing else at all.
         if self.is_locked() {
-            if let Some(lock) = self.lock_surface() {
+            if let Some(lock) = self.lock_surface_on(name) {
                 let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                     render_elements_from_surface_tree(
                         renderer,
@@ -191,7 +217,7 @@ impl MeniscusState {
                     );
                 elements.extend(surfaces.into_iter().map(MeniscusElement::Popup));
             }
-            let size = smithay::utils::Size::<f64, smithay::utils::Logical>::from((page.w, page.h))
+            let size = smithay::utils::Size::<f64, smithay::utils::Logical>::from((size.w, size.h))
                 .to_physical_precise_round(scale);
             elements.push(MeniscusElement::Solid(
                 smithay::backend::renderer::element::solid::SolidColorRenderElement::new(
@@ -204,31 +230,35 @@ impl MeniscusState {
             ));
             return elements;
         }
-        // The ring is above everything: open, or resting small in its corner.
-        if let Some(shaders) = &shaders {
+        // The ring is above everything, on the first monitor: open, or
+        // resting small in its corner.
+        if first && let Some(shaders) = &shaders {
             match self.launcher.clone() {
                 Some(open) => elements.extend(super::launcher::ring_elements(
                     &open,
                     shaders,
                     &mut self.text,
                     renderer,
-                    page,
+                    size,
                     scale,
                 )),
-                None => elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale))),
+                None => elements.push(MeniscusElement::Shader(shaders.resting_ring(size.h, scale))),
             }
         }
         // Notifications and other layers above the drops (below the ring).
-        let above = self.layer_elements(renderer, &super::layers::ABOVE, scale);
-        elements.extend(above);
+        if first {
+            let above = self.layer_elements(renderer, &super::layers::ABOVE, scale);
+            elements.extend(above);
+        }
         // Closed drops drying away, above the drops still here.
         if let Some(shaders) = &shaders {
             for ghost in &self.ghosts {
-                let look = ghost.motion.look(ghost.drop, page, now);
+                let look = ghost.motion.look(ghost.drop, ghost.page, now);
                 if look.water > 0.0 {
                     let water = look.water as f32;
+                    let shown = on(look.drop);
                     elements.push(MeniscusElement::Shader(
-                        shaders.over(&look.drop, page, scale, water),
+                        shaders.over(&shown, ghost.page, scale, water),
                     ));
                     // A window being put away shows its app as it fades.
                     if let Some(window) = ghost.window.and_then(|id| self.window(id).cloned()) {
@@ -236,34 +266,39 @@ impl MeniscusState {
                             renderer,
                             Some(shaders),
                             &window,
-                            ghost.drop,
-                            look.drop,
+                            on(ghost.drop),
+                            shown,
                             look.app as f32,
                             None,
+                            ghost.page,
                             scale,
                         ));
                     }
                     elements.push(MeniscusElement::Shader(
-                        shaders.under(&look.drop, page, scale, water),
+                        shaders.under(&shown, ghost.page, scale, water),
                     ));
                 }
             }
         }
         // Then beads.
         if let Some(shaders) = &shaders {
-            for id in self.page.beads() {
+            for id in self.desk.beads() {
                 // Not while shrinking into it or waiting to appear; on its
                 // way out of its drop while appearing.
-                if let Some(at) = self.bead_shown_at(id) {
-                    elements.push(MeniscusElement::Shader(shaders.bead(at, 1.0, scale)));
+                if let Some(p) = self.bead_shown_at(id) {
+                    elements.push(MeniscusElement::Shader(shaders.bead(at(p), 1.0, scale)));
                 }
             }
         }
-        for id in self.page.windows_bottom_to_top().into_iter().rev() {
-            let (Some(window), Some(loc), Some(drop)) = (
+        let offset =
+            smithay::utils::Point::<f64, smithay::utils::Logical>::from((origin.x, origin.y))
+                .to_physical_precise_round::<f64, i32>(scale);
+        for id in self.desk.windows_bottom_to_top().into_iter().rev() {
+            let (Some(window), Some(loc), Some(drop), Some(page)) = (
                 self.window(id).cloned(),
                 self.render_location(id),
-                self.page.drop(id),
+                self.desk.drop(id),
+                self.desk.size_of(id),
             ) else {
                 continue;
             };
@@ -274,17 +309,18 @@ impl MeniscusState {
                 .get(&id)
                 .map(|m| m.look(drop, page, now))
                 .unwrap_or(Look::at_rest(drop));
-            let shown = look.drop;
+            let shown = on(look.drop);
             let cached = shaders.as_ref().map(|shaders| {
                 let key = (shown, page, scale.to_bits(), look.water.to_bits());
-                match self.drop_cache.get(&id) {
+                let slot = (id, name.to_string());
+                match self.drop_cache.get(&slot) {
                     Some(c) if c.key == key => (c.under.clone(), c.over.clone()),
                     _ => {
                         let water = look.water as f32;
                         let under = shaders.under(&shown, page, scale, water);
                         let over = shaders.over(&shown, page, scale, water);
                         self.drop_cache.insert(
-                            id,
+                            slot,
                             CachedDrop {
                                 key,
                                 under: under.clone(),
@@ -297,7 +333,7 @@ impl MeniscusState {
             });
 
             let mini = self.mini_scale(id);
-            let location = loc.to_f64().to_physical_precise_round(scale);
+            let location = loc.to_f64().to_physical_precise_round(scale) - offset;
             let surface = window.toplevel().map(|t| t.wl_surface().clone());
 
             // While the app is still hidden in moving water, draw only water.
@@ -305,14 +341,15 @@ impl MeniscusState {
             // Menus first (topmost): never clipped, and left out of a mini
             // view, where they can't be used anyway.
             if let (Some(surface), None, true) = (&surface, mini, app_alpha > 0.0) {
-                for (popup, offset) in PopupManager::popups_for_surface(surface) {
-                    let offset = (window.geometry().loc + offset - popup.geometry().loc)
+                for (popup, popup_offset) in PopupManager::popups_for_surface(surface) {
+                    let popup_offset = (window.geometry().loc + popup_offset
+                        - popup.geometry().loc)
                         .to_physical_precise_round(scale);
                     let popups: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                         render_elements_from_surface_tree(
                             renderer,
                             popup.wl_surface(),
-                            location + offset,
+                            location + popup_offset,
                             Scale::from(scale),
                             app_alpha,
                             Kind::Unspecified,
@@ -327,10 +364,11 @@ impl MeniscusState {
                 renderer,
                 shaders.as_ref(),
                 &window,
-                drop,
+                on(drop),
                 shown,
                 app_alpha,
                 mini,
+                page,
                 scale,
             ));
             if let Some((under, _)) = cached {
@@ -340,33 +378,35 @@ impl MeniscusState {
         // Wires and spreading rings lie on the page, under every drop.
         if let Some(shaders) = &shaders {
             for (id, motion) in &self.motions {
-                if let Some(drop) = self.page.drop(*id) {
-                    for ring in motion.rings(drop, page, now) {
+                if let (Some(drop), Some(page)) = (self.desk.drop(*id), self.desk.size_of(*id)) {
+                    for mut ring in motion.rings(drop, page, now) {
+                        ring.centre = at(ring.centre);
                         elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
                     }
                 }
             }
             for ghost in &self.ghosts {
-                for ring in ghost.motion.rings(ghost.drop, page, now) {
+                for mut ring in ghost.motion.rings(ghost.drop, ghost.page, now) {
+                    ring.centre = at(ring.centre);
                     elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
                 }
             }
-            let paths = self.page.wire_paths();
+            let paths = self.desk.wire_paths();
             self.wire_cache
-                .retain(|k, _| paths.iter().any(|p| (p.a, p.b) == *k));
+                .retain(|k, _| k.1 != name || paths.iter().any(|p| (p.a, p.b) == k.0));
             for mut path in paths {
                 // A bead that hasn't appeared yet has no wire yet either; one
                 // on its way out pulls its wire along behind it.
                 let mut hidden = false;
                 for (end, other) in [(path.a, path.b), (path.b, path.a)] {
-                    if !self.page.is_away(end) {
+                    if !self.desk.is_away(end) {
                         continue;
                     }
                     match self.bead_shown_at(end) {
                         None => hidden = true,
-                        Some(at) if Some(at) != self.page.bead_position(end) => {
-                            if let Some(d) = self.page.drop(other) {
-                                path.curve = crate::model::Curve::hanging(d.centre, at);
+                        Some(p) if Some(p) != self.desk.bead_position(end) => {
+                            if let Some(d) = self.desk.drop(other) {
+                                path.curve = crate::model::Curve::hanging(d.centre, p);
                             }
                         }
                         Some(_) => {}
@@ -375,22 +415,23 @@ impl MeniscusState {
                 if hidden {
                     continue;
                 }
-                let key = (path.curve, scale.to_bits());
-                let pieces = match self.wire_cache.get(&(path.a, path.b)) {
+                let curve = shift(&path.curve);
+                let key = (curve, scale.to_bits());
+                let slot = ((path.a, path.b), name.to_string());
+                let pieces = match self.wire_cache.get(&slot) {
                     Some((k, e)) if *k == key => e.clone(),
                     _ => {
-                        let e = shaders.wire(&path.curve, scale);
-                        self.wire_cache.insert((path.a, path.b), (key, e.clone()));
+                        let e = shaders.wire(&curve, scale);
+                        self.wire_cache.insert(slot, (key, e.clone()));
                         e
                     }
                 };
                 elements.extend(pieces.into_iter().map(MeniscusElement::Shader));
             }
             // A wire being drawn by hand runs from its drop to the pointer.
-            if let Some(from) = self.input.wiring.and_then(|id| self.page.drop(id)) {
+            if let Some(from) = self.input.wiring.and_then(|id| self.desk.drop(id)) {
                 let p = self.input.pointer;
-                let curve =
-                    crate::model::Curve::hanging(from.centre, crate::model::Point::new(p.x, p.y));
+                let curve = crate::model::Curve::hanging(at(from.centre), at(Point::new(p.x, p.y)));
                 elements.extend(
                     shaders
                         .wire(&curve, scale)
@@ -399,9 +440,11 @@ impl MeniscusState {
                 );
             }
         }
-        // Layers under the drops, on the page itself.
-        let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
-        elements.extend(below);
+        // Layers under the drops, on the first monitor's page itself.
+        if first {
+            let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
+            elements.extend(below);
+        }
         elements
     }
 
@@ -413,26 +456,27 @@ impl MeniscusState {
         self.update_surface_outputs();
         let time = self.start.elapsed();
         let output = self.output.clone();
-        // Locked: only the lock screen draws.
+        // Locked: only the lock screens draw.
         if self.is_locked() {
-            if let Some(lock) = self.lock_surface() {
-                smithay::desktop::utils::send_frames_surface_tree(
-                    lock.wl_surface(),
-                    &output,
-                    time,
-                    Some(Duration::ZERO),
-                    |_, _| Some(output.clone()),
-                );
+            for o in self.outputs() {
+                if let Some(lock) = self.lock_surface_on(&o.name()) {
+                    smithay::desktop::utils::send_frames_surface_tree(
+                        lock.wl_surface(),
+                        &o,
+                        time,
+                        Some(Duration::ZERO),
+                        |_, _| Some(o.clone()),
+                    );
+                }
             }
             self.needs_redraw = false;
             return;
         }
         // Only drops on the page get frame callbacks: beads aren't in the
         // stack, so a put-away app stops drawing until it comes back.
-        for (_, window) in self.windows_bottom_to_top() {
-            window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
-                Some(output.clone())
-            });
+        for (id, window) in self.windows_bottom_to_top() {
+            let on = self.output_of(id);
+            window.send_frame(&on, time, Some(Duration::ZERO), |_, _| Some(on.clone()));
         }
         for layer in self.layer_surfaces() {
             layer.send_frame(&output, time, Some(Duration::ZERO), |_, _| {

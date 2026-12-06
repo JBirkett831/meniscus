@@ -102,11 +102,14 @@ impl MeniscusState {
         &mut self,
         renderer: &mut GlesRenderer,
         scale: f64,
+        origin: crate::model::Point,
     ) -> Vec<MeniscusElement> {
         if !self.draw_cursor {
             return Vec::new();
         }
-        let pos = self.input.pointer;
+        // On the monitor whose top-left is `origin` on the desk.
+        let pos = self.input.pointer
+            - smithay::utils::Point::<f64, smithay::utils::Logical>::from((origin.x, origin.y));
         match self.cursor.clone() {
             CursorImageStatus::Hidden => Vec::new(),
             CursorImageStatus::Surface(surface) => {

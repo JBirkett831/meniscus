@@ -191,7 +191,7 @@ fn handle_input(state: &mut MeniscusState, event: InputEvent<WinitInput>) {
             state.key(event.key_code(), pressed, event.time_msec());
         }
         InputEvent::PointerMotionAbsolute { event } => {
-            let page = state.page.size();
+            let page = state.desk.primary_size();
             let pos =
                 event.position_transformed((page.w.round() as i32, page.h.round() as i32).into());
             state.pointer_motion(pos, event.time_msec());

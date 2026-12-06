@@ -32,8 +32,10 @@ use wayland_protocols_wlr::screencopy::v1::server::{
 use super::{MeniscusState, render::PAGE};
 
 /// What one frame request is for: a region of the output, in physical px.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FrameRequest {
+    /// Which monitor (output name), and which part of it.
+    output: String,
     region: Rectangle<i32, smithay::utils::Physical>,
 }
 
@@ -42,6 +44,7 @@ pub struct FrameRequest {
 pub struct PendingCopy {
     frame: ZwlrScreencopyFrameV1,
     buffer: WlBuffer,
+    output: String,
     region: Rectangle<i32, smithay::utils::Physical>,
     with_damage: bool,
 }
@@ -74,11 +77,22 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for MeniscusState {
         _: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
-        let whole = state.output_rect();
-        let (frame, region) = match request {
-            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, .. } => (frame, whole),
+        let find = |wl: &smithay::reexports::wayland_server::protocol::wl_output::WlOutput| {
+            state
+                .outputs()
+                .into_iter()
+                .find(|o| o.owns(wl))
+                .unwrap_or_else(|| state.output.clone())
+        };
+        let (frame, output, region) = match request {
+            zwlr_screencopy_manager_v1::Request::CaptureOutput { frame, output, .. } => {
+                let output = find(&output);
+                let whole = output_rect(&output);
+                (frame, output, whole)
+            }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
                 frame,
+                output,
                 x,
                 y,
                 width,
@@ -87,18 +101,30 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for MeniscusState {
             } => {
                 // The region is in logical px; copy the physical pixels of
                 // the part that is on the output.
-                let scale = state.output.current_scale().fractional_scale();
+                let output = find(&output);
+                let whole = output_rect(&output);
+                let scale = output.current_scale().fractional_scale();
                 let logical = Rectangle::<i32, smithay::utils::Logical>::new(
                     (x, y).into(),
                     (width, height).into(),
                 );
                 let physical = logical.to_f64().to_physical_precise_round(scale);
-                (frame, physical.intersection(whole).unwrap_or_default())
+                (
+                    frame,
+                    output,
+                    physical.intersection(whole).unwrap_or_default(),
+                )
             }
             zwlr_screencopy_manager_v1::Request::Destroy => return,
             _ => return,
         };
-        let frame = data_init.init(frame, FrameRequest { region });
+        let frame = data_init.init(
+            frame,
+            FrameRequest {
+                output: output.name(),
+                region,
+            },
+        );
         if region.size.w <= 0 || region.size.h <= 0 {
             frame.failed();
             return;
@@ -129,6 +155,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameRequest> for MeniscusState {
         state.copies.push(PendingCopy {
             frame: frame.clone(),
             buffer,
+            output: data.output.clone(),
             region: data.region,
             with_damage,
         });
@@ -136,17 +163,13 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameRequest> for MeniscusState {
     }
 }
 
-impl MeniscusState {
-    /// The output in physical px.
-    fn output_rect(&self) -> Rectangle<i32, smithay::utils::Physical> {
-        let size = self
-            .output
-            .current_mode()
-            .map(|m| m.size)
-            .unwrap_or_default();
-        Rectangle::from_size(size)
-    }
+/// An output's whole area in its own physical px.
+fn output_rect(output: &smithay::output::Output) -> Rectangle<i32, smithay::utils::Physical> {
+    let size = output.current_mode().map(|m| m.size).unwrap_or_default();
+    Rectangle::from_size(size)
+}
 
+impl MeniscusState {
     pub fn has_copies(&self) -> bool {
         !self.copies.is_empty()
     }
@@ -158,12 +181,21 @@ impl MeniscusState {
         if copies.is_empty() {
             return;
         }
-        let pixels = renderer.and_then(|r| self.render_for_copy(r));
+        // Each monitor asked for is drawn once.
+        let mut renderer = renderer;
+        let mut pixels: std::collections::HashMap<String, Option<(i32, Vec<u8>)>> =
+            std::collections::HashMap::new();
         for copy in copies {
             if !copy.frame.is_alive() {
                 continue;
             }
-            let ok = pixels
+            if !pixels.contains_key(&copy.output) {
+                let drawn = renderer
+                    .as_deref_mut()
+                    .and_then(|r| self.render_for_copy(r, &copy.output));
+                pixels.insert(copy.output.clone(), drawn);
+            }
+            let ok = pixels[&copy.output]
                 .as_ref()
                 .is_some_and(|(w, p)| write_region(&copy.buffer, *w, p, copy.region));
             if !ok {
@@ -184,15 +216,20 @@ impl MeniscusState {
         }
     }
 
-    /// The whole output, rendered offscreen: (width, RGBA rows top to bottom).
-    fn render_for_copy(&mut self, renderer: &mut GlesRenderer) -> Option<(i32, Vec<u8>)> {
-        let rect = self.output_rect();
+    /// A whole monitor, rendered offscreen: (width, RGBA rows top to bottom).
+    fn render_for_copy(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        name: &str,
+    ) -> Option<(i32, Vec<u8>)> {
+        let output = self.outputs().into_iter().find(|o| o.name() == name)?;
+        let rect = output_rect(&output);
         let (w, h) = (rect.size.w, rect.size.h);
         if w <= 0 || h <= 0 {
             return None;
         }
-        let scale = self.output.current_scale().fractional_scale();
-        let elements = self.render_elements(renderer, scale);
+        let scale = output.current_scale().fractional_scale();
+        let elements = self.render_monitor(renderer, name, scale);
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, (w, h).into())
             .ok()?;

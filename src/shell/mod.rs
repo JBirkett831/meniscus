@@ -51,7 +51,7 @@ use smithay::{
     },
 };
 
-use crate::model::{Page, Point, Region, Size, WindowId, bindings::Bindings};
+use crate::model::{Page, Point, Region, Size, WindowId, bindings::Bindings, desk::Desk};
 
 /// Checks that the renderer can use a GPU buffer an app offers.
 pub type DmabufImporter = Box<dyn FnMut(&smithay::backend::allocator::dmabuf::Dmabuf) -> bool>;
@@ -94,8 +94,16 @@ pub struct MeniscusState {
     pub dmabuf_importer: Option<DmabufImporter>,
 
     pub seat: Seat<Self>,
+    /// The first monitor: at the desk's origin, and where the launcher ring,
+    /// notifications and other layers live.
     pub output: Output,
-    pub page: Page,
+    /// Every other monitor, left to right after the first, with its global.
+    pub(crate) extra_outputs: Vec<(
+        Output,
+        smithay::reexports::wayland_server::backend::GlobalId,
+    )>,
+    /// One page per monitor (named like its output).
+    pub desk: Desk,
     pub bindings: Bindings,
 
     /// Windows on the page, with the model's id for each.
@@ -108,9 +116,9 @@ pub struct MeniscusState {
     requested: HashMap<WindowId, (i32, i32)>,
     /// Drop shader elements, kept between frames so unchanged drops cost no
     /// redraw.
-    pub(crate) drop_cache: HashMap<WindowId, render::CachedDrop>,
+    pub(crate) drop_cache: HashMap<(WindowId, String), render::CachedDrop>,
     /// Wire elements, reused while a wire doesn't move.
-    pub(crate) wire_cache: HashMap<(WindowId, WindowId), render::CachedWire>,
+    pub(crate) wire_cache: HashMap<((WindowId, WindowId), String), render::CachedWire>,
 
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
@@ -241,8 +249,12 @@ impl MeniscusState {
             dmabuf_state: DmabufState::new(),
             dmabuf_importer: None,
             seat,
+            desk: Desk::single(
+                &output.name(),
+                Size::new(output_size.0 as f64, output_size.1 as f64),
+            ),
             output,
-            page: Page::new(Size::new(output_size.0 as f64, output_size.1 as f64)),
+            extra_outputs: Vec::new(),
             bindings,
             windows: Vec::new(),
             unmapped: Vec::new(),
@@ -324,21 +336,95 @@ impl MeniscusState {
 
     /// The backend's drawing area changed: `physical` pixels at `scale`
     /// (2.0 on a HiDPI screen). The page is measured in logical pixels.
-    pub fn set_output_mode(&mut self, (w, h): (i32, i32), scale: f64) {
-        tracing::debug!(w, h, scale, "output mode");
-        let mode = OutputMode {
-            size: (w, h).into(),
-            refresh: 60_000,
+    pub fn set_output_mode(&mut self, size: (i32, i32), scale: f64) {
+        let output = self.output.clone();
+        set_mode(&output, size, scale);
+        self.layout_monitors();
+    }
+
+    /// Another monitor: `physical` pixels at `scale`, placed right of the
+    /// others. A known name just changes its mode. Returns its output.
+    pub fn add_monitor(&mut self, name: &str, size: (i32, i32), scale: f64) -> Output {
+        let known = self.outputs().into_iter().find(|o| o.name() == name);
+        let output = known.unwrap_or_else(|| {
+            let output = Output::new(
+                name.to_string(),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "Safyre".into(),
+                    model: "meniscus".into(),
+                },
+            );
+            let global = output.create_global::<Self>(&self.dh);
+            self.extra_outputs.push((output.clone(), global));
+            tracing::info!(name, "monitor added");
+            output
+        });
+        set_mode(&output, size, scale);
+        self.layout_monitors();
+        output
+    }
+
+    /// A monitor went away: its drops move to the first monitor. The first
+    /// monitor itself is kept (its layers and the ring live there).
+    pub fn remove_monitor(&mut self, name: &str) {
+        let Some(i) = self
+            .extra_outputs
+            .iter()
+            .position(|(o, _)| o.name() == name)
+        else {
+            return;
         };
-        self.output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            Some(Scale::Fractional(scale)),
-            Some((0, 0).into()),
-        );
-        self.output.set_preferred(mode);
-        self.page
-            .set_size(Size::new(w as f64 / scale, h as f64 / scale));
+        let (output, global) = self.extra_outputs.remove(i);
+        tracing::info!(name, "monitor removed");
+        self.desk.remove_monitor(name);
+        for (_, window) in &self.windows {
+            window.output_leave(&output);
+        }
+        self.dh.remove_global::<Self>(global);
+        self.drop_cache.retain(|k, _| k.1 != name);
+        self.wire_cache.retain(|k, _| k.1 != name);
+        self.lock_surfaces_retain();
+        self.layout_monitors();
+        self.sync_focus();
+    }
+
+    /// Every monitor, first one first.
+    pub fn outputs(&self) -> Vec<Output> {
+        std::iter::once(self.output.clone())
+            .chain(self.extra_outputs.iter().map(|(o, _)| o.clone()))
+            .collect()
+    }
+
+    /// The output a window's page is on (the first monitor if unknown).
+    pub fn output_of(&self, id: WindowId) -> Output {
+        let name = self.desk.monitor_of(id);
+        self.extra_outputs
+            .iter()
+            .map(|(o, _)| o)
+            .find(|o| Some(o.name().as_str()) == name)
+            .unwrap_or(&self.output)
+            .clone()
+    }
+
+    /// Lay the monitors out left to right, tops aligned, and tell the desk.
+    fn layout_monitors(&mut self) {
+        let mut x = 0.0;
+        for output in self.outputs() {
+            let scale = output.current_scale().fractional_scale();
+            let size = output
+                .current_mode()
+                .map(|m| m.size.to_f64().to_logical(scale))
+                .unwrap_or_default();
+            self.desk.add_monitor(
+                &output.name(),
+                Point::new(x, 0.0),
+                Size::new(size.w, size.h),
+            );
+            output.change_current_state(None, None, None, Some((x.round() as i32, 0).into()));
+            x += size.w;
+        }
         self.needs_redraw = true;
         self.update_surface_outputs();
         let time = self.now_ms();
@@ -366,7 +452,7 @@ impl MeniscusState {
     /// drawing is then scaled down around the content's corner.)
     pub fn render_location(&self, id: WindowId) -> Option<SPoint<i32, Logical>> {
         let window = self.window(id)?;
-        let origin = self.page.drop(id)?.content_origin();
+        let origin = self.desk.drop(id)?.content_origin();
         Some(
             SPoint::from((origin.x.round() as i32, origin.y.round() as i32))
                 - window.geometry().loc,
@@ -412,7 +498,7 @@ impl MeniscusState {
     /// at its minimum and is drawn shrunk to fit: the live mini view. Returns
     /// how much it is shrunk, or `None` when the app fits its drop.
     pub fn mini_scale(&self, id: WindowId) -> Option<f64> {
-        let content = self.page.drop(id)?.content;
+        let content = self.desk.drop(id)?.content;
         let min = self.min_size(id);
         if content.w >= min.w - 0.5 && content.h >= min.h - 0.5 {
             return None;
@@ -437,16 +523,18 @@ impl MeniscusState {
         }
         // The open ring sits above everything.
         if let Some(open) = &self.launcher
-            && open.ring.hit(p, open.matches().len(), self.page.size())
+            && open
+                .ring
+                .hit(p, open.matches().len(), self.desk.primary_size())
                 != crate::model::ring::RingHit::Outside
         {
             return None;
         }
         // Beads sit on top of everything.
-        if self.page.bead_at(p).is_some() {
+        if self.desk.bead_at(p).is_some() {
             return None;
         }
-        for id in self.page.windows_bottom_to_top().into_iter().rev() {
+        for id in self.desk.windows_bottom_to_top().into_iter().rev() {
             let (Some(window), Some(loc)) = (self.window(id), self.render_location(id)) else {
                 continue;
             };
@@ -462,7 +550,12 @@ impl MeniscusState {
                     surface: Some((surface, (surface_loc + loc).to_f64())),
                 });
             }
-            let Some(region) = self.page.drop(id).map(|d| d.region(p, self.page.size())) else {
+            let Some(region) = self
+                .desk
+                .drop(id)
+                .zip(self.desk.size_of(id))
+                .map(|(d, page)| d.region(p, page))
+            else {
                 continue;
             };
             match region {
@@ -518,8 +611,8 @@ impl MeniscusState {
         // Layers under the drops, where there's no drop (or bead, or ring).
         let p = from_spoint(pos);
         if self.launcher.is_none()
-            && self.page.bead_at(p).is_none()
-            && self.page.window_at(p).is_none()
+            && self.desk.bead_at(p).is_none()
+            && self.desk.window_at(p).is_none()
         {
             return self
                 .layer_surface_under(pos, &layers::BELOW)
@@ -532,7 +625,7 @@ impl MeniscusState {
     /// Called once per frame, so a burst of scrolling sends one configure.
     pub fn configure_sizes(&mut self) {
         for (id, window) in &self.windows {
-            let Some(drop) = self.page.drop(*id) else {
+            let Some(drop) = self.desk.drop(*id) else {
                 continue;
             };
             let Some(toplevel) = window.toplevel() else {
@@ -579,13 +672,13 @@ impl MeniscusState {
             ?requested,
             geometry = ?window.geometry(),
             bbox = ?window.bbox(),
-            content = ?self.page.drop(id).map(|d| d.content),
+            content = ?self.desk.drop(id).map(|d| d.content),
             "app committed"
         );
         if caught_up && requested != Some(app_i) && self.mini_scale(id).is_none() {
-            let content = self.page.drop(id).map(|d| d.content);
+            let content = self.desk.drop(id).map(|d| d.content);
             if content.map(|c| (c.w.round() as i32, c.h.round() as i32)) != Some(app_i) {
-                self.page.set_content(id, app);
+                self.desk.set_content(id, app);
                 self.needs_redraw = true;
             }
         }
@@ -593,7 +686,7 @@ impl MeniscusState {
 
     /// Windows in drawing order, bottom first.
     pub fn windows_bottom_to_top(&self) -> Vec<(WindowId, &Window)> {
-        self.page
+        self.desk
             .windows_bottom_to_top()
             .into_iter()
             .filter_map(|id| self.window(id).map(|w| (id, w)))
@@ -602,7 +695,7 @@ impl MeniscusState {
 
     /// Make keyboard focus and each app's "active" look match the model.
     pub fn sync_focus(&mut self) {
-        let focused = self.page.focused();
+        let focused = self.desk.focused();
         for (id, window) in &self.windows {
             let active = Some(*id) == focused;
             if window.set_activated(active)
@@ -640,10 +733,10 @@ impl MeniscusState {
     /// Put a drop away as a bead. Its app is told it is suspended and gets
     /// no more frame callbacks, so it stops drawing.
     pub fn put_away(&mut self, id: WindowId) {
-        let Some(drop) = self.page.drop(id) else {
+        let Some(drop) = self.desk.drop(id) else {
             return;
         };
-        if self.page.put_away(id) {
+        if self.desk.put_away(id) {
             self.start_put_away(id, drop);
             tracing::info!(?id, "put away");
             self.set_suspended(id, true);
@@ -656,8 +749,8 @@ impl MeniscusState {
 
     /// Bring a bead back as its drop, where it was, on top and focused.
     pub fn restore(&mut self, id: WindowId) {
-        let from = self.page.bead_position(id);
-        if self.page.restore(id) {
+        let from = self.desk.bead_position(id);
+        if self.desk.restore(id) {
             self.start_restore(id, from);
             tracing::info!(?id, "brought back");
             self.set_suspended(id, false);
@@ -687,7 +780,7 @@ impl MeniscusState {
     /// Ask the focused window to close (like clicking its close button).
     pub fn close_focused(&mut self) {
         if let Some(toplevel) = self
-            .page
+            .desk
             .focused()
             .and_then(|id| self.window(id))
             .and_then(|w| w.toplevel())
@@ -709,8 +802,9 @@ impl MeniscusState {
             })
         });
         tracing::info!(?id, ?app_id, w = geo.size.w, h = geo.size.h, "window shown");
-        self.page
-            .add(id, Size::new(geo.size.w as f64, geo.size.h as f64));
+        let pointer = from_spoint(self.input.pointer);
+        self.desk
+            .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
         self.recall_drop(id, app_id);
         self.just_shown.push(id);
@@ -734,10 +828,10 @@ impl MeniscusState {
         let index = self.windows.iter().position(|(i, _)| *i == id)?;
         let (_, window) = self.windows.remove(index);
         self.requested.remove(&id);
-        self.drop_cache.remove(&id);
+        self.drop_cache.retain(|k, _| k.0 != id);
         self.forget_window_memory(id);
         self.start_close(id);
-        self.page.remove(id);
+        self.desk.remove(id);
         self.sync_focus();
         Some(window)
     }
@@ -746,11 +840,17 @@ impl MeniscusState {
     /// they draw sharp at scale 2 instead of being stretched. Cheap: Smithay
     /// only sends what changed.
     pub fn update_surface_outputs(&self) {
-        let scale = self.output.current_scale().integer_scale();
-        let fractional_scale = self.output.current_scale().fractional_scale();
-        let transform = self.output.current_transform();
-        for (_, window) in &self.windows {
-            window.output_enter(&self.output, window.bbox());
+        let outputs = self.outputs();
+        for (id, window) in &self.windows {
+            // A window is on its page's monitor (only).
+            let output = self.output_of(*id);
+            for other in outputs.iter().filter(|o| **o != output) {
+                window.output_leave(other);
+            }
+            window.output_enter(&output, window.bbox());
+            let scale = output.current_scale().integer_scale();
+            let fractional_scale = output.current_scale().fractional_scale();
+            let transform = output.current_transform();
             window.with_surfaces(|surface, data| {
                 send_surface_state(surface, data, scale, transform);
                 with_fractional_scale(data, |fractional| {
@@ -758,6 +858,9 @@ impl MeniscusState {
                 });
             });
         }
+        let scale = self.output.current_scale().integer_scale();
+        let fractional_scale = self.output.current_scale().fractional_scale();
+        let transform = self.output.current_transform();
         for layer in self.layer_surfaces() {
             self.output.enter(layer.wl_surface());
             layer.with_surfaces(|surface, data| {
@@ -796,14 +899,14 @@ impl MeniscusState {
         }
     }
 
-    /// For tests: the page as the model sees it.
+    /// For tests: the first monitor's page as the model sees it.
     pub fn page_snapshot(&self) -> Page {
-        self.page.clone()
+        self.desk.monitors()[0].page.clone()
     }
 
     /// Ask a new toplevel to draw without its own title bar.
     fn configure_new_toplevel(&self, window: &Window) {
-        let size = self.page.new_app_size();
+        let size = self.desk.new_app_size(from_spoint(self.input.pointer));
         if let Some(toplevel) = window.toplevel() {
             toplevel.with_pending_state(|s| {
                 s.size = Some((size.w as i32, size.h as i32).into());
@@ -814,6 +917,22 @@ impl MeniscusState {
             });
         }
     }
+}
+
+/// Set an output's mode and scale (its position is set by the layout).
+fn set_mode(output: &Output, (w, h): (i32, i32), scale: f64) {
+    tracing::debug!(name = output.name(), w, h, scale, "output mode");
+    let mode = OutputMode {
+        size: (w, h).into(),
+        refresh: 60_000,
+    };
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Normal),
+        Some(Scale::Fractional(scale)),
+        None,
+    );
+    output.set_preferred(mode);
 }
 
 /// Used when an app doesn't say how small it can go.

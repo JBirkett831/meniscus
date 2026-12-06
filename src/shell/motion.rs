@@ -12,7 +12,9 @@ use crate::model::{
 /// put away shrinking into its bead (its app fading out as it goes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ghost {
+    /// In desk coordinates, on a page this size.
     pub drop: Drop,
+    pub page: crate::model::Size,
     pub motion: Motion,
     /// The window whose app is drawn inside, while it fades (put away only).
     pub window: Option<WindowId>,
@@ -53,13 +55,13 @@ impl MeniscusState {
     /// only just started falling) and the source is a drop on the page, the
     /// target lands beside it and a bead travels along their wire.
     pub(crate) fn start_travel(&mut self, source: WindowId, target: WindowId) {
-        let Some(from) = self.page.drop(source).map(|d| d.centre) else {
+        let Some(from) = self.desk.drop(source).map(|d| d.centre) else {
             return;
         };
         let now = self.motion_now();
         let fresh = match self.motions.get(&target) {
             None => {
-                !self.page.windows_bottom_to_top().contains(&target)
+                !self.desk.windows_bottom_to_top().contains(&target)
                     || self.just_shown.contains(&target)
             }
             Some(m) => m.kind == MotionKind::Fall && m.elapsed(now) < BECOMES_TRAVEL,
@@ -68,7 +70,7 @@ impl MeniscusState {
             // A new drop lands beside its opener, so the wire shows (unless
             // it was put back where its app was last time).
             if !self.memory.recalled.contains(&target) {
-                self.page.place_beside(target, source);
+                self.desk.place_beside(target, source);
                 self.needs_redraw = true;
             }
             if !self.motion_enabled {
@@ -86,11 +88,12 @@ impl MeniscusState {
         if !self.motion_enabled {
             return;
         }
-        if let Some(drop) = self.page.drop(id) {
+        if let (Some(drop), Some(page)) = (self.desk.drop(id), self.desk.size_of(id)) {
             let now = self.motion_now();
             self.ghosts.retain(|g| g.window != Some(id));
             self.ghosts.push(Ghost {
                 drop,
+                page,
                 motion: Motion::new(MotionKind::Close, now),
                 window: None,
             });
@@ -101,7 +104,7 @@ impl MeniscusState {
     /// `id` was just put away from `drop`: it shrinks into its bead.
     pub(crate) fn start_put_away(&mut self, id: WindowId, drop: Drop) {
         self.motions.remove(&id);
-        let Some(to) = self.page.bead_position(id) else {
+        let Some(to) = self.desk.bead_position(id) else {
             return;
         };
         if !self.motion_enabled {
@@ -109,8 +112,12 @@ impl MeniscusState {
         }
         let now = self.motion_now();
         self.ghosts.retain(|g| g.window != Some(id));
+        let Some(page) = self.desk.size_of(id) else {
+            return;
+        };
         self.ghosts.push(Ghost {
             drop,
+            page,
             motion: Motion::new(MotionKind::PutAway { to }, now),
             window: Some(id),
         });
@@ -128,8 +135,8 @@ impl MeniscusState {
         self.motions
             .insert(id, Motion::new(MotionKind::Restore { from }, now));
         let after = now + RESTORE as u64;
-        for bead in self.page.beads() {
-            if self.page.bead_anchor(bead) == Some(id) {
+        for bead in self.desk.beads() {
+            if self.desk.bead_anchor(bead) == Some(id) {
                 self.appearing.insert(bead, after);
             }
         }
@@ -143,7 +150,7 @@ impl MeniscusState {
         if self.going_away(id) {
             return None;
         }
-        let spot = self.page.bead_position(id)?;
+        let spot = self.desk.bead_position(id)?;
         let Some(&start) = self.appearing.get(&id) else {
             return Some(spot);
         };
@@ -152,10 +159,11 @@ impl MeniscusState {
             return None;
         }
         let from = self
-            .page
+            .desk
             .bead_anchor(id)
-            .and_then(|a| self.page.drop(a))
-            .map(|d| d.rim_point(spot, self.page.size()))
+            .and_then(|a| self.desk.drop(a))
+            .zip(self.desk.bead_anchor(id).and_then(|a| self.desk.size_of(a)))
+            .map(|(d, page)| d.rim_point(spot, page))
             .unwrap_or(spot);
         Some(bead_travel(from, spot, (now - start) as f64))
     }

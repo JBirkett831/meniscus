@@ -279,7 +279,10 @@ impl MeniscusState {
     fn ring_hit(&self, p: crate::model::Point) -> Option<(RingHit, Vec<usize>)> {
         let open = self.launcher.as_ref()?;
         let matches = open.matches();
-        Some((open.ring.hit(p, matches.len(), self.page.size()), matches))
+        Some((
+            open.ring.hit(p, matches.len(), self.desk.primary_size()),
+            matches,
+        ))
     }
 
     /// A button while the ring is open: a name launches, the band does

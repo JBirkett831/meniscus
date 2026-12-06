@@ -25,6 +25,10 @@ impl Monitor {
     fn to_page(&self, p: Point) -> Point {
         Point::new(p.x - self.origin.x, p.y - self.origin.y)
     }
+
+    fn to_desk(&self, p: Point) -> Point {
+        Point::new(p.x + self.origin.x, p.y + self.origin.y)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -36,9 +40,9 @@ pub struct Desk {
 
 impl Desk {
     /// One page at the origin: the nested backends' whole desk.
-    pub fn single(size: Size) -> Self {
+    pub fn single(name: &str, size: Size) -> Self {
         let mut desk = Self::default();
-        desk.add_monitor("main", Point::new(0.0, 0.0), size);
+        desk.add_monitor(name, Point::new(0.0, 0.0), size);
         desk
     }
 
@@ -230,6 +234,199 @@ impl Desk {
         self.monitors[to].page.place_beside(id, opener)
     }
 
+    // ---- The page's API, in desk coordinates ----
+
+    /// The size of the page a window is on (drop shapes depend on it).
+    pub fn size_of(&self, id: WindowId) -> Option<Size> {
+        Some(self.monitors[self.index_of(id)?].page.size())
+    }
+
+    /// Where the page a window is on lies on the desk: its origin and size.
+    pub fn area_of(&self, id: WindowId) -> Option<(Point, Size)> {
+        let m = &self.monitors[self.index_of(id)?];
+        Some((m.origin, m.page.size()))
+    }
+
+    /// The first monitor's page size (the launcher ring and layers live there).
+    pub fn primary_size(&self) -> Size {
+        self.monitors
+            .first()
+            .map_or(Size::new(0.0, 0.0), |m| m.page.size())
+    }
+
+    /// The size a new app is offered on the page under `p`.
+    pub fn new_app_size(&self, p: Point) -> Size {
+        self.index_at(p).map_or(Size::new(640.0, 400.0), |i| {
+            self.monitors[i].page.new_app_size()
+        })
+    }
+
+    /// The nearest point on any monitor (for keeping the pointer on screen).
+    pub fn clamp_point(&self, p: Point) -> Point {
+        let Some(i) = self.index_at(p) else { return p };
+        let m = &self.monitors[i];
+        let s = m.page.size();
+        Point::new(
+            p.x.clamp(m.origin.x, m.origin.x + (s.w - 1e-3).max(0.0)),
+            p.y.clamp(m.origin.y, m.origin.y + (s.h - 1e-3).max(0.0)),
+        )
+    }
+
+    /// A window's page-local drop, page size and monitor (for memory).
+    pub fn local(&self, id: WindowId) -> Option<(&str, super::Drop, Size)> {
+        let m = &self.monitors[self.index_of(id)?];
+        Some((m.name.as_str(), m.page.drop(id)?, m.page.size()))
+    }
+
+    /// Drops in drawing order, bottom first: page by page (pages don't overlap).
+    pub fn windows_bottom_to_top(&self) -> Vec<WindowId> {
+        self.monitors
+            .iter()
+            .flat_map(|m| m.page.windows_bottom_to_top())
+            .collect()
+    }
+
+    pub fn is_away(&self, id: WindowId) -> bool {
+        self.monitors.iter().any(|m| m.page.is_away(id))
+    }
+
+    pub fn beads(&self) -> Vec<WindowId> {
+        self.monitors.iter().flat_map(|m| m.page.beads()).collect()
+    }
+
+    pub fn bead_position(&self, id: WindowId) -> Option<Point> {
+        let m = &self.monitors[self.index_of(id)?];
+        m.page.bead_position(id).map(|p| m.to_desk(p))
+    }
+
+    pub fn bead_anchor(&self, id: WindowId) -> Option<WindowId> {
+        self.monitors[self.index_of(id)?].page.bead_anchor(id)
+    }
+
+    pub fn bead_at(&self, p: Point) -> Option<WindowId> {
+        self.monitors
+            .iter()
+            .rev()
+            .find_map(|m| m.page.bead_at(m.to_page(p)))
+    }
+
+    /// The topmost drop under a point, and which part of it. A drop that
+    /// hangs over its page's edge onto the next monitor is there too.
+    pub fn region_at(&self, p: Point) -> Option<(WindowId, super::Region)> {
+        self.windows_bottom_to_top()
+            .into_iter()
+            .rev()
+            .find_map(|id| {
+                let region = self.drop(id)?.region(p, self.size_of(id)?);
+                (region != super::Region::Outside).then_some((id, region))
+            })
+    }
+
+    pub fn window_at(&self, p: Point) -> Option<WindowId> {
+        self.region_at(p).map(|(id, _)| id)
+    }
+
+    pub fn wire_paths(&self) -> Vec<super::WirePath> {
+        self.monitors
+            .iter()
+            .flat_map(|m| {
+                m.page.wire_paths().into_iter().map(|mut w| {
+                    w.curve = super::Curve {
+                        from: m.to_desk(w.curve.from),
+                        control: m.to_desk(w.curve.control),
+                        to: m.to_desk(w.curve.to),
+                    };
+                    w
+                })
+            })
+            .collect()
+    }
+
+    pub fn wire_at(&self, p: Point) -> Option<(WindowId, WindowId)> {
+        self.monitors
+            .iter()
+            .rev()
+            .find_map(|m| m.page.wire_at(m.to_page(p)))
+    }
+
+    /// Link two windows. Only windows on the same page can be wired.
+    pub fn link(&mut self, a: WindowId, b: WindowId, kind: super::WireKind) -> bool {
+        match (self.index_of(a), self.index_of(b)) {
+            (Some(i), Some(j)) if i == j => self.monitors[i].page.link(a, b, kind),
+            _ => false,
+        }
+    }
+
+    pub fn cut(&mut self, a: WindowId, b: WindowId) -> bool {
+        self.index_of(a)
+            .is_some_and(|i| self.monitors[i].page.cut(a, b))
+    }
+
+    /// The windows wired to `id`.
+    pub fn partners(&self, id: WindowId) -> Vec<WindowId> {
+        self.index_of(id).map_or(Vec::new(), |i| {
+            self.monitors[i].page.signal().partners(id).collect()
+        })
+    }
+
+    pub fn put_away(&mut self, id: WindowId) -> bool {
+        self.index_of(id)
+            .is_some_and(|i| self.monitors[i].page.put_away(id))
+    }
+
+    pub fn restore(&mut self, id: WindowId) -> bool {
+        let Some(i) = self.index_of(id) else {
+            return false;
+        };
+        let back = self.monitors[i].page.restore(id);
+        if back {
+            self.active = i;
+        }
+        back
+    }
+
+    pub fn set_content(&mut self, id: WindowId, content: Size) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.set_content(id, content);
+        }
+    }
+
+    pub fn resize_by_notches(&mut self, id: WindowId, notches: f64) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.resize_by_notches(id, notches);
+        }
+    }
+
+    pub fn toggle_puddle(&mut self, id: WindowId) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.toggle_puddle(id);
+        }
+    }
+
+    /// Put a window's drop near `drop` (desk coordinates) in free space, on
+    /// the page under its centre, or on monitor `on` when that one exists
+    /// (then `drop` is page-local, as memory keeps it). On top and focused.
+    pub fn place_free(&mut self, id: WindowId, mut drop: super::Drop, on: Option<&str>) {
+        let to = match on.and_then(|n| self.monitors.iter().position(|m| m.name == n)) {
+            Some(to) => to,
+            None => {
+                let Some(to) = self.index_at(drop.centre) else {
+                    return;
+                };
+                drop.centre = self.monitors[to].to_page(drop.centre);
+                to
+            }
+        };
+        if let Some(from) = self.index_of(id).filter(|&from| from != to) {
+            if self.monitors[from].page.is_away(id) {
+                return;
+            }
+            self.monitors[from].page.remove(id);
+        }
+        self.monitors[to].page.place_free(id, drop);
+        self.active = to;
+    }
+
     fn index_of(&self, id: WindowId) -> Option<usize> {
         self.monitors
             .iter()
@@ -270,7 +467,7 @@ mod tests {
 
     #[test]
     fn single_is_one_page_at_the_origin() {
-        let mut d = Desk::single(HD);
+        let mut d = Desk::single("main", HD);
         d.add(WindowId(1), APP, Point::new(10.0, 10.0));
         assert_eq!(d.monitors().len(), 1);
         assert_eq!(d.monitor_of(WindowId(1)), Some("main"));
@@ -370,7 +567,7 @@ mod tests {
 
     #[test]
     fn the_last_monitor_is_never_removed() {
-        let mut d = Desk::single(HD);
+        let mut d = Desk::single("main", HD);
         d.add(WindowId(1), APP, Point::new(10.0, 10.0));
         d.remove_monitor("main");
         assert_eq!(d.monitor_of(WindowId(1)), Some("main"));
@@ -409,6 +606,56 @@ mod tests {
                 .unwrap()
                 .link(WindowId(1), WindowId(2), WireKind::Opened)
         );
+    }
+
+    #[test]
+    fn the_page_api_works_in_desk_coordinates() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(2000.0, 500.0));
+        d.add(WindowId(2), APP, Point::new(2000.0, 500.0));
+        let c = d.drop(WindowId(1)).unwrap().centre;
+        assert_eq!(d.window_at(c), Some(WindowId(1)));
+        assert_eq!(d.size_of(WindowId(1)), Some(HD));
+        assert!(d.link(WindowId(1), WindowId(2), WireKind::Manual));
+        let path = d.wire_paths()[0];
+        assert_eq!(path.curve.from, c);
+        let mid = path.curve.at(0.5);
+        assert!(d.wire_at(mid).is_some());
+        assert!(d.put_away(WindowId(2)));
+        let bead = d.bead_position(WindowId(2)).unwrap();
+        assert!(bead.x > 1280.0, "{bead:?}");
+        assert_eq!(d.bead_at(bead), Some(WindowId(2)));
+        assert_eq!(d.partners(WindowId(1)), vec![WindowId(2)]);
+        // Different pages can't be wired.
+        d.add(WindowId(3), APP, Point::new(100.0, 100.0));
+        assert!(!d.link(WindowId(1), WindowId(3), WireKind::Manual));
+        // The pointer is kept on a monitor.
+        assert_eq!(
+            d.clamp_point(Point::new(-50.0, 900.0)),
+            Point::new(0.0, 799.999)
+        );
+    }
+
+    #[test]
+    fn place_free_moves_between_pages() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(100.0, 100.0));
+        let drop = d.drop(WindowId(1)).unwrap();
+        // By desk position…
+        d.place_free(
+            WindowId(1),
+            crate::model::Drop::new(Point::new(2200.0, 500.0), drop.content),
+            None,
+        );
+        assert_eq!(d.monitor_of(WindowId(1)), Some("DP-1"));
+        // …or by remembered monitor, page-local.
+        d.place_free(
+            WindowId(1),
+            crate::model::Drop::new(Point::new(640.0, 400.0), drop.content),
+            Some("eDP-1"),
+        );
+        assert_eq!(d.monitor_of(WindowId(1)), Some("eDP-1"));
+        assert_eq!(d.page("DP-1").unwrap().windows_bottom_to_top(), vec![]);
     }
 
     #[test]

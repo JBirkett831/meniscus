@@ -35,7 +35,10 @@ pub const SIZE: (i32, i32) = (1920, 1080);
 /// What a test can see.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
+    /// The first monitor's page.
     pub page: Page,
+    /// Every monitor's page.
+    pub desk: crate::model::desk::Desk,
     pub keyboard_focus: Option<WindowId>,
     /// The half-ring, if open: its state and the names it shows, in order.
     pub ring: Option<(crate::model::ring::Ring, Vec<String>)>,
@@ -61,6 +64,9 @@ enum Command {
     /// Vertical scroll, in logical px (positive = down).
     Scroll(f64),
     FocusLost,
+    /// A monitor plugged in: name, physical size, scale.
+    AddMonitor(String, (i32, i32), f64),
+    RemoveMonitor(String),
     AppDirs(Vec<std::path::PathBuf>),
     MemoryFile(std::path::PathBuf),
     Clock(u64),
@@ -192,6 +198,16 @@ impl Headless {
         self.send_and_wait(Command::SetMotion(on));
     }
 
+    /// Plug in another monitor (`w` x `h` physical px at `scale`), to the
+    /// right of the others.
+    pub fn add_monitor(&self, name: &str, w: i32, h: i32, scale: f64) {
+        self.send_and_wait(Command::AddMonitor(name.to_string(), (w, h), scale));
+    }
+
+    pub fn remove_monitor(&self, name: &str) {
+        self.send_and_wait(Command::RemoveMonitor(name.to_string()));
+    }
+
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
         self.send_and_wait(Command::FocusLost);
@@ -252,6 +268,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
             });
             let _ = reply.send(Snapshot {
                 page: state.page_snapshot(),
+                desk: state.desk.clone(),
                 keyboard_focus,
                 ring,
                 spawned: state.spawned.clone(),
@@ -284,6 +301,10 @@ fn run_command(state: &mut MeniscusState, command: Command) {
             state.pointer_axis(frame);
         }
         Command::FocusLost => state.release_all_input(time),
+        Command::AddMonitor(name, size, scale) => {
+            state.add_monitor(&name, size, scale);
+        }
+        Command::RemoveMonitor(name) => state.remove_monitor(&name),
         Command::AppDirs(dirs) => state.app_dirs = dirs,
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
         Command::SetMotion(on) => state.motion_enabled = on,

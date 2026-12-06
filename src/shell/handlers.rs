@@ -158,8 +158,14 @@ impl MeniscusState {
         let Some(window) = self.window(id) else {
             return;
         };
-        let page = self.page.size();
-        let mut target = Rectangle::from_size((page.w as i32, page.h as i32).into());
+        // Menus stay on the window's own monitor.
+        let Some((origin, page)) = self.desk.area_of(id) else {
+            return;
+        };
+        let mut target = Rectangle::new(
+            (origin.x.round() as i32, origin.y.round() as i32).into(),
+            (page.w as i32, page.h as i32).into(),
+        );
         target.loc -= get_popup_toplevel_coords(&kind);
         target.loc -= window_loc + window.geometry().loc;
         popup.with_pending_state(|state| {

@@ -65,9 +65,27 @@ impl MeniscusState {
         let Some(app_id) = app_id else { return };
         let first = !self.memory.app_ids.values().any(|a| *a == app_id);
         self.memory.app_ids.insert(id, app_id.clone());
-        if first && let Some(drop) = self.memory.memory.recall(&app_id, &self.page) {
+        if !first {
+            return;
+        }
+        // On the monitor it was on, if that is still here; else the one
+        // under the pointer.
+        let pointer = crate::shell::from_spoint(self.input.pointer);
+        let monitor = self
+            .memory
+            .memory
+            .monitor(&app_id)
+            .filter(|m| self.desk.page(m).is_some())
+            .or_else(|| self.desk.monitor_at(pointer))
+            .map(str::to_string);
+        let Some(monitor) = monitor else { return };
+        let drop = self
+            .desk
+            .page(&monitor)
+            .and_then(|page| self.memory.memory.recall(&app_id, page));
+        if let Some(drop) = drop {
             // Where it was, or the nearest free spot: never over another drop.
-            self.page.place_free(id, drop);
+            self.desk.place_free(id, drop, Some(&monitor));
             self.memory.recalled.insert(id);
             self.needs_redraw = true;
         }
@@ -76,19 +94,23 @@ impl MeniscusState {
     /// A window is leaving: keep where its drop was, then forget the window.
     pub(crate) fn forget_window_memory(&mut self, id: WindowId) {
         self.memory.recalled.remove(&id);
-        if let (Some(app_id), Some(drop)) = (self.memory.app_ids.remove(&id), self.page.drop(id)) {
+        if let (Some(app_id), Some((monitor, drop, page))) =
+            (self.memory.app_ids.remove(&id), self.desk.local(id))
+        {
             self.memory
                 .memory
-                .remember(&app_id, &drop, self.page.size(), None);
+                .remember(&app_id, &drop, page, Some(monitor));
         }
     }
 
     /// The memory with every drop on the page as it is now.
     fn current_memory(&self) -> Memory {
         let mut memory = self.memory.memory.clone();
-        for id in self.page.windows_bottom_to_top() {
-            if let (Some(app_id), Some(drop)) = (self.memory.app_ids.get(&id), self.page.drop(id)) {
-                memory.remember(app_id, &drop, self.page.size(), None);
+        for id in self.desk.windows_bottom_to_top() {
+            if let (Some(app_id), Some((monitor, drop, page))) =
+                (self.memory.app_ids.get(&id), self.desk.local(id))
+            {
+                memory.remember(app_id, &drop, page, Some(monitor));
             }
         }
         memory
