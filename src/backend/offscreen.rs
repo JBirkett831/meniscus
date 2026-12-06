@@ -408,8 +408,13 @@ pub fn bench(
     scene_name: &str,
     frames: usize,
     at: u64,
+    scale: f64,
 ) -> Result<(f64, f64), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
+    let px = (
+        (1920.0 * scale).round() as i32,
+        (1080.0 * scale).round() as i32,
+    );
     let windows = scene(scene_name, page).ok_or("unknown scene")?;
     let links = Links {
         at,
@@ -417,12 +422,12 @@ pub fn bench(
     };
     let mut renderer = gpu_renderer()?;
     let shaders = DropShaders::get(&mut renderer)?;
-    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (1920, 1080).into())?;
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, px.into())?;
     let mut times = Vec::with_capacity(frames);
     for _ in 0..frames.max(1) {
         // New elements each frame, so every frame is drawn in full.
-        let elements = scene_elements(&shaders, &windows, &links, page, 1.0);
-        let mut damage = OutputDamageTracker::new((1920, 1080), 1.0, Transform::Normal);
+        let elements = scene_elements(&shaders, &windows, &links, page, scale);
+        let mut damage = OutputDamageTracker::new(px, scale, Transform::Normal);
         let start = Instant::now();
         let mut fb = renderer.bind(&mut texture)?;
         let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;

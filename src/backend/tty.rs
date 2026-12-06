@@ -302,6 +302,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let frame_pending = Rc::new(RefCell::new(false));
     let active = Rc::new(RefCell::new(true));
     let mut failed_flips: u32 = 0;
+    // Time to draw each shown frame (CPU side, with the GL calls), logged
+    // every 10 s while drawing: the spec's frame-time check on the hardware.
+    let mut draw_ms: Vec<f64> = Vec::new();
+    let mut stats_since = Instant::now();
 
     // Vblank: the last frame is on screen, so another may be drawn.
     {
@@ -376,6 +380,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
         let mut shown = true;
+        let started = Instant::now();
         {
             // The renderer is borrowed only for drawing: apps' buffers are
             // imported through it while the display is dispatched below.
@@ -398,6 +403,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                                 failed_flips = 0;
                             }
                             *frame_pending.borrow_mut() = true;
+                            draw_ms.push(started.elapsed().as_secs_f64() * 1000.0);
                         }
                         Err(err) => {
                             // Usually "busy" just after the monitor is lit up
@@ -421,6 +427,17 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             if state.has_copies() {
                 state.serve_copies(Some(renderer));
             }
+        }
+        if stats_since.elapsed() >= Duration::from_secs(10) {
+            if !draw_ms.is_empty() {
+                draw_ms.sort_by(f64::total_cmp);
+                let median = draw_ms[draw_ms.len() / 2];
+                let max = draw_ms[draw_ms.len() - 1];
+                let frames = draw_ms.len();
+                tracing::info!(frames, median, max, "frame draw time (ms)");
+                draw_ms.clear();
+            }
+            stats_since = Instant::now();
         }
         state.needs_redraw = !shown || state.is_animating();
         if !shown {
