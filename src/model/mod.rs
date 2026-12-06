@@ -3,6 +3,7 @@
 //! Safyre login screen later.
 
 pub mod bindings;
+pub mod desktop;
 pub mod drop;
 pub mod shape;
 pub mod signal;

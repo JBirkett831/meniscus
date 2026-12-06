@@ -4,6 +4,7 @@
 pub mod drops;
 mod handlers;
 pub mod input;
+pub mod launcher;
 pub mod render;
 mod signal;
 pub mod spawn;
