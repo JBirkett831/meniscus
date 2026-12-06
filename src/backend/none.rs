@@ -90,6 +90,12 @@ impl Headless {
                 {
                     break;
                 }
+                // Frame work (which sends size configures) comes before
+                // answering clients, so a test's roundtrip always sees the
+                // results of the commands it sent before it.
+                if state.needs_redraw {
+                    state.send_frames();
+                }
                 state.dispatch(&mut display);
                 if state.needs_redraw {
                     state.send_frames();
