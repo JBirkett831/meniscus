@@ -22,7 +22,7 @@ use super::{
     MeniscusState,
     drops::{ClippedSurface, DropShaders, MeniscusElement},
 };
-use crate::model::{Drop, Size};
+use crate::model::{Drop, Size, motion::Look};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art).
 pub const PAGE: Color32F = Color32F::new(
@@ -35,7 +35,7 @@ pub const PAGE: Color32F = Color32F::new(
 /// A drop's shader elements, reused while the drop doesn't change so the
 /// damage tracker knows nothing needs redrawing.
 pub(crate) struct CachedDrop {
-    key: (Drop, Size, u64),
+    key: (Drop, Size, u64, u64),
     under: PixelShaderElement,
     over: PixelShaderElement,
 }
@@ -61,6 +61,7 @@ impl MeniscusState {
             }
         };
         let page = self.page.size();
+        let now = self.motion_now();
         let mut elements = Vec::new();
         // The ring is above everything: open, or resting small in its corner.
         if let Some(shaders) = &shaders {
@@ -74,6 +75,21 @@ impl MeniscusState {
                     scale,
                 )),
                 None => elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale))),
+            }
+        }
+        // Closed drops drying away, above the drops still here.
+        if let Some(shaders) = &shaders {
+            for ghost in &self.ghosts {
+                let look = ghost.motion.look(ghost.drop, page, now);
+                if look.water > 0.0 {
+                    let water = look.water as f32;
+                    elements.push(MeniscusElement::Shader(
+                        shaders.over(&look.drop, page, scale, water),
+                    ));
+                    elements.push(MeniscusElement::Shader(
+                        shaders.under(&look.drop, page, scale, water),
+                    ));
+                }
             }
         }
         // Then beads.
@@ -93,13 +109,21 @@ impl MeniscusState {
                 continue;
             };
 
+            // How the drop looks right now (moving, or at rest).
+            let look = self
+                .motions
+                .get(&id)
+                .map(|m| m.look(drop, page, now))
+                .unwrap_or(Look::at_rest(drop));
+            let shown = look.drop;
             let cached = shaders.as_ref().map(|shaders| {
-                let key = (drop, page, scale.to_bits());
+                let key = (shown, page, scale.to_bits(), look.water.to_bits());
                 match self.drop_cache.get(&id) {
                     Some(c) if c.key == key => (c.under.clone(), c.over.clone()),
                     _ => {
-                        let under = shaders.under(&drop, page, scale);
-                        let over = shaders.over(&drop, page, scale);
+                        let water = look.water as f32;
+                        let under = shaders.under(&shown, page, scale, water);
+                        let over = shaders.over(&shown, page, scale, water);
                         self.drop_cache.insert(
                             id,
                             CachedDrop {
@@ -117,9 +141,11 @@ impl MeniscusState {
             let location = loc.to_f64().to_physical_precise_round(scale);
             let surface = window.toplevel().map(|t| t.wl_surface().clone());
 
+            // While the app is still hidden in moving water, draw only water.
+            let app_alpha = look.app as f32;
             // Menus first (topmost): never clipped, and left out of a mini
             // view, where they can't be used anyway.
-            if let (Some(surface), None) = (&surface, mini) {
+            if let (Some(surface), None, true) = (&surface, mini, app_alpha > 0.0) {
                 for (popup, offset) in PopupManager::popups_for_surface(surface) {
                     let offset = (window.geometry().loc + offset - popup.geometry().loc)
                         .to_physical_precise_round(scale);
@@ -129,7 +155,7 @@ impl MeniscusState {
                             popup.wl_surface(),
                             location + offset,
                             Scale::from(scale),
-                            1.0,
+                            app_alpha,
                             Kind::Unspecified,
                         );
                     elements.extend(popups.into_iter().map(MeniscusElement::Popup));
@@ -139,21 +165,35 @@ impl MeniscusState {
                 elements.push(MeniscusElement::Shader(over.clone()));
             }
             let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = match &surface {
-                Some(surface) => render_elements_from_surface_tree(
+                Some(surface) if app_alpha > 0.0 => render_elements_from_surface_tree(
                     renderer,
                     surface,
                     location,
                     Scale::from(scale),
-                    1.0,
+                    app_alpha,
                     Kind::Unspecified,
                 ),
-                None => Vec::new(),
+                _ => Vec::new(),
             };
+            // Clipped to the drop as it looks now.
             let app = app.into_iter().map(|e| match &shaders {
-                Some(shaders) => shaders.clip(e, &drop, page, scale),
-                None => ClippedSurface::new(e, None, &drop, page, scale),
+                Some(shaders) => shaders.clip(e, &shown, page, scale),
+                None => ClippedSurface::new(e, None, &shown, page, scale),
             });
+            // Swelling: the app grows with its drop, around the drop's centre.
+            let swell =
+                ((shown.content.w / drop.content.w) * (shown.content.h / drop.content.h)).sqrt();
             match mini {
+                None if (swell - 1.0).abs() > 1e-3 => {
+                    let c = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
+                        drop.centre.x,
+                        drop.centre.y,
+                    ))
+                    .to_physical_precise_round(scale);
+                    elements.extend(app.map(|e| {
+                        MeniscusElement::Scaled(RescaleRenderElement::from_element(e, c, swell))
+                    }));
+                }
                 Some(mini) => {
                     // Live mini view: the app keeps its minimum size and is
                     // drawn shrunk into the drop, around the content's corner.
@@ -171,8 +211,20 @@ impl MeniscusState {
                 elements.push(MeniscusElement::Shader(under));
             }
         }
-        // Wires lie on the page, under every drop.
+        // Wires and spreading rings lie on the page, under every drop.
         if let Some(shaders) = &shaders {
+            for (id, motion) in &self.motions {
+                if let Some(drop) = self.page.drop(*id) {
+                    for ring in motion.rings(drop, page, now) {
+                        elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
+                    }
+                }
+            }
+            for ghost in &self.ghosts {
+                for ring in ghost.motion.rings(ghost.drop, page, now) {
+                    elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
+                }
+            }
             let paths = self.page.wire_paths();
             self.wire_cache
                 .retain(|k, _| paths.iter().any(|p| (p.a, p.b) == *k));

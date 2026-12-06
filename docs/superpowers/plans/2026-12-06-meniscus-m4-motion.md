@@ -59,7 +59,7 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
 
 ### Task 1: Motion timelines (pure, test first)
 
-- [ ] **Step 1:** failing tests:
+- [x] **Step 1:** failing tests:
   - Each motion's `look(t)` is exactly at rest at its end: offset 0, scale 1, app and water fully visible.
   - Fall starts above the page (the whole drop is off the top), lands at 260 ms (offset 0, squashed), and is back to scale 1 at the end. Its scale stays within its stated range and never goes negative.
   - The app is invisible until the lens-focus phase, then rises monotonically to 1.
@@ -67,28 +67,28 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
   - Close ends with the water at 0 and reports `finished`. Its drying ring starts on time and fades to 0.
   - Ripples grow and fade monotonically and end.
   - Off-mode looks are always at rest.
-- [ ] **Step 2:** implement easing functions (ease-in, ease-out, ease-in-out, overshoot) and the three timelines as plain functions of elapsed milliseconds.
-- [ ] **Step 3:** gates, commit.
+- [x] **Step 2:** implement easing functions (ease-in, ease-out, ease-in-out, overshoot) and the three timelines as plain functions of elapsed milliseconds.
+- [x] **Step 3:** gates, commit.
 
 ### Task 2: Driving motion in the shell
 
-- [ ] **Step 1:** failing headless tests (fake clock):
+- [x] **Step 1:** failing headless tests (fake clock):
   - A new window starts a Fall, and a window opened by another (activation) starts a Travel.
   - A wire that appears 100 ms after a window shows turns its Fall into a Travel. At 600 ms it doesn't.
   - Clicking where a falling drop will land focuses it.
   - Configure sizes during a Fall are the drop's real size.
   - After the motion's duration, no motion remains and meniscus stops asking for redraws.
-- [ ] **Step 2:** implement the clock, start motions, and keep `needs_redraw` set while anything moves.
-- [ ] **Step 3:** gates, commit.
+- [x] **Step 2:** implement the clock, start motions, and keep `needs_redraw` set while anything moves.
+- [x] **Step 3:** gates, commit.
 
 ### Task 3: Drawing motion
 
-- [ ] **Step 1:** the drop's shader elements, the app's surfaces (scaled about the drop's centre and faded by app visibility), its clip, and its wires all use the looked-at drop.
-- [ ] **Step 2:** ghosts. When a window closes or unmaps, its last drop becomes a ghost playing Close (water only), removed when done. Tests: a ghost exists right after a close, is gone after 900 ms of fake time, and holds no surface.
-- [ ] **Step 3:** `ripple.frag`: a thin water ring spreading and fading. It's used for the Fall's landing ripple and Close's drying ring.
-- [ ] **Step 4:** the bead shader gets a "dryness" (lighter and more transparent) for Close.
-- [ ] **Step 5:** `--frames N` in offscreen mode renders a motion as N PNGs (a film strip), to check the look without a screen. Benchmark a frame mid-Fall in the 10-drop scene (under 4 ms).
-- [ ] **Step 6:** gates, screenshots to `docs/screenshots/m4/`, commit.
+- [x] **Step 1:** the drop's shader elements, the app's surfaces (scaled about the drop's centre and faded by app visibility), its clip, and its wires all use the looked-at drop.
+- [x] **Step 2:** ghosts. When a window closes or unmaps, its last drop becomes a ghost playing Close (water only), removed when done. Tests: a ghost exists right after a close, is gone after 900 ms of fake time, and holds no surface.
+- [x] **Step 3:** `ripple.frag`: a thin water ring spreading and fading. It's used for the Fall's landing ripple and Close's drying ring.
+- [x] **Step 4:** the bead shader gets a "dryness" (lighter and more transparent) for Close.
+- [x] **Step 5:** `--frames N` in offscreen mode renders a motion as N PNGs (a film strip), to check the look without a screen. Benchmark a frame mid-Fall in the 10-drop scene (under 4 ms).
+- [x] **Step 6:** gates, screenshots to `docs/screenshots/m4/`, commit.
 
 ### Task 4: Acceptance (owner, live in Plasma)
 
@@ -102,4 +102,21 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
 
 ## Progress notes
 
-(Filled in while working.)
+2026-12-06: Tasks 1–3 done and pushed. Task 4 (the owner's live run) is next.
+
+- **Film strips** in `docs/screenshots/m4/` (fall, travel, close), made with
+  `meniscus --backend offscreen --scene fall --at MS` at several moments.
+- **Found by a test:** the Fall's ripple outlasted the Fall (910 ms against 720 ms),
+  so it would have been cut off. A motion now lasts until its rings fade.
+- **Simplified from the plan:**
+  - A drying bead fades its water instead of getting a separate "dry" look from
+    the bead shader. In the film strip it reads as drying.
+  - In a live mini view the app doesn't swell with its drop (it fades in).
+  - Wires stay on real positions during motion, so the travelling bead runs along
+    the wire that is already drawn.
+- **Speed:** a moving drop adds under 0.3 ms. Ten drops with ten wires: 2.45 ms
+  (budget 4 ms).
+- **Tests:** 7 timeline unit tests and 6 headless motion tests on a hand-set clock
+  (no sleeps), each checked by breaking what it guards. `MENISCUS_MOTION=off` isn't
+  covered by a test: it is read from the environment once at startup, and tests
+  share one environment.

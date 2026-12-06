@@ -29,6 +29,7 @@ use crate::{
         Page, Point, Size, WindowId, WireKind,
         bindings::{Bindings, Modifier},
         drop::Drop,
+        motion::{Look, Motion, MotionKind},
     },
     shell::{
         MeniscusState,
@@ -59,7 +60,8 @@ pub struct FakeWindow {
 }
 
 pub const SCENES: &[&str] = &[
-    "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring",
+    "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring", "fall", "travel",
+    "close",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -70,6 +72,10 @@ pub struct Links {
     pub beads: Vec<usize>,
     /// The half-ring, open, with these app names and this filter typed.
     pub ring: Option<(Vec<&'static str>, &'static str)>,
+    /// One window in motion (by index), drawn `at` ms into it. A closing
+    /// window is drawn as its ghost.
+    pub motion: Option<(usize, MotionKind)>,
+    pub at: u64,
 }
 
 /// The wires and beads in a named scene.
@@ -78,6 +84,24 @@ pub fn scene_links(name: &str) -> Links {
         // 0 and 3 are joined by a wire that passes under drop 1.
         "wires" => Links {
             wires: vec![(0, 1), (1, 2), (0, 3)],
+            ..Links::default()
+        },
+        "fall" => Links {
+            motion: Some((1, MotionKind::Fall)),
+            ..Links::default()
+        },
+        "travel" => Links {
+            wires: vec![(0, 1)],
+            motion: Some((
+                1,
+                MotionKind::Travel {
+                    from: Point::new(560.0, 520.0),
+                },
+            )),
+            ..Links::default()
+        },
+        "close" => Links {
+            motion: Some((1, MotionKind::Close)),
             ..Links::default()
         },
         "ring" => Links {
@@ -169,6 +193,10 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             at(1560.0, 700.0, 380.0, 240.0, 0.78),
             at(1500.0, 300.0, 240.0, 160.0, 0.82),
         ],
+        "fall" | "travel" | "close" => vec![
+            at(560.0, 520.0, 520.0, 330.0, 0.80),
+            at(1300.0, 560.0, 560.0, 350.0, 0.72),
+        ],
         "ring" => vec![
             at(1100.0, 420.0, 640.0, 400.0, 0.84),
             at(1640.0, 820.0, 340.0, 220.0, 0.80),
@@ -231,15 +259,40 @@ pub fn scene_elements(
             out.push(MeniscusElement::Shader(shaders.bead(at, scale)));
         }
     }
+    let moving = links
+        .motion
+        .map(|(i, kind)| (WindowId(i as u64 + 1), Motion::new(kind, 0)));
+    let mut rings = Vec::new();
     for id in model.windows_bottom_to_top().into_iter().rev() {
         let (Some(drop), Some(w)) = (model.drop(id), windows.get(id.0 as usize - 1)) else {
             continue;
         };
-        out.push(MeniscusElement::Shader(shaders.over(&drop, page, scale)));
+        let look = match moving {
+            Some((m, motion)) if m == id => {
+                rings.extend(motion.rings(drop, page, links.at));
+                motion.look(drop, page, links.at)
+            }
+            _ => Look::at_rest(drop),
+        };
+        let (shown, water) = (look.drop, look.water as f32);
         out.push(MeniscusElement::Shader(
-            shaders.fake_app(&drop, page, scale, w.grey),
+            shaders.over(&shown, page, scale, water),
         ));
-        out.push(MeniscusElement::Shader(shaders.under(&drop, page, scale)));
+        if look.app > 0.0 {
+            out.push(MeniscusElement::Shader(shaders.fake_app(
+                &shown,
+                page,
+                scale,
+                w.grey,
+                look.app as f32,
+            )));
+        }
+        out.push(MeniscusElement::Shader(
+            shaders.under(&shown, page, scale, water),
+        ));
+    }
+    for ring in &rings {
+        out.push(MeniscusElement::Shader(shaders.ripple(ring, scale)));
     }
     for path in model.wire_paths() {
         out.extend(
@@ -255,9 +308,10 @@ pub fn scene_elements(
 pub fn screenshot(
     scene_name: &str,
     scale: f64,
+    at: u64,
     out: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (w, h, pixels) = render_scene(scene_name, scale)?;
+    let (w, h, pixels) = render_scene(scene_name, scale, at)?;
     write_png(out, w, h, &pixels)
 }
 
@@ -266,11 +320,16 @@ pub fn screenshot(
 pub fn render_scene(
     scene_name: &str,
     scale: f64,
+    at: u64,
 ) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
     let windows = scene(scene_name, page)
         .ok_or_else(|| format!("unknown scene {scene_name}; try {SCENES:?}"))?;
-    render_windows(&windows, &scene_links(scene_name), scale)
+    let links = Links {
+        at,
+        ..scene_links(scene_name)
+    };
+    render_windows(&windows, &links, scale)
 }
 
 /// Render fake windows on a 1920 x 1080 page at `scale`; returns width,
@@ -327,10 +386,17 @@ pub fn render_windows(
 }
 
 /// Render `scene` `frames` times with full redraws; returns (median, p95) ms.
-pub fn bench(scene_name: &str, frames: usize) -> Result<(f64, f64), Box<dyn std::error::Error>> {
+pub fn bench(
+    scene_name: &str,
+    frames: usize,
+    at: u64,
+) -> Result<(f64, f64), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
     let windows = scene(scene_name, page).ok_or("unknown scene")?;
-    let links = scene_links(scene_name);
+    let links = Links {
+        at,
+        ..scene_links(scene_name)
+    };
     let mut renderer = gpu_renderer()?;
     let shaders = DropShaders::get(&mut renderer)?;
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (1920, 1080).into())?;

@@ -59,6 +59,7 @@ pub struct DropShaders {
     wire: GlesPixelProgram,
     bead: GlesPixelProgram,
     ring: GlesPixelProgram,
+    ripple: GlesPixelProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -138,6 +139,16 @@ impl DropShaders {
                 UniformName::new("px", UniformType::_1f),
             ],
         )?;
+        let ripple = renderer.compile_custom_pixel_shader(
+            include_str!("shaders/ripple.frag"),
+            &[
+                UniformName::new("area", UniformType::_2f),
+                UniformName::new("centre", UniformType::_2f),
+                UniformName::new("radius", UniformType::_1f),
+                UniformName::new("strength", UniformType::_1f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
         let shaders = DropShaders {
             water,
             highlight,
@@ -146,6 +157,7 @@ impl DropShaders {
             wire,
             bead,
             ring,
+            ripple,
         };
         renderer
             .egl_context()
@@ -154,8 +166,37 @@ impl DropShaders {
         Ok(shaders)
     }
 
-    /// Shadow and water: drawn under the app.
-    pub fn under(&self, drop: &Drop, page: Size, scale: f64) -> PixelShaderElement {
+    /// A ring spreading on the page.
+    pub fn ripple(&self, ring: &crate::model::motion::Ring, scale: f64) -> PixelShaderElement {
+        let reach = (ring.radius + 4.0).ceil();
+        let x0 = (ring.centre.x - reach).floor();
+        let y0 = (ring.centre.y - reach).floor();
+        let x1 = (ring.centre.x + reach).ceil();
+        let y1 = (ring.centre.y + reach).ceil();
+        PixelShaderElement::new(
+            self.ripple.clone(),
+            Rectangle::new(
+                (x0 as i32, y0 as i32).into(),
+                ((x1 - x0) as i32, (y1 - y0) as i32).into(),
+            ),
+            None,
+            1.0,
+            vec![
+                Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
+                Uniform::new(
+                    "centre",
+                    ((ring.centre.x - x0) as f32, (ring.centre.y - y0) as f32),
+                ),
+                Uniform::new("radius", ring.radius as f32),
+                Uniform::new("strength", ring.strength as f32),
+                Uniform::new("px", (1.0 / scale) as f32),
+            ],
+            Kind::Unspecified,
+        )
+    }
+
+    /// Shadow and water: drawn under the app. `alpha` fades the whole drop.
+    pub fn under(&self, drop: &Drop, page: Size, scale: f64, alpha: f32) -> PixelShaderElement {
         let (area, uniforms) = shader_inputs(drop, page, scale, SHADOW_MARGIN);
         let mut uniforms = uniforms;
         uniforms.push(Uniform::new("shadow_offset", SHADOW_OFFSET as f32));
@@ -164,20 +205,21 @@ impl DropShaders {
             self.water.clone(),
             area,
             None,
-            1.0,
+            alpha,
             uniforms,
             Kind::Unspecified,
         )
     }
 
-    /// The specular highlight: drawn over the app (never over its rectangle).
-    pub fn over(&self, drop: &Drop, page: Size, scale: f64) -> PixelShaderElement {
+    /// The specular highlight and the veil over the app's edge: drawn over
+    /// the app. `alpha` fades it with the drop.
+    pub fn over(&self, drop: &Drop, page: Size, scale: f64, alpha: f32) -> PixelShaderElement {
         let (area, uniforms) = shader_inputs(drop, page, scale, 0.0);
         PixelShaderElement::new(
             self.highlight.clone(),
             area,
             None,
-            1.0,
+            alpha,
             uniforms,
             Kind::Unspecified,
         )
@@ -186,14 +228,21 @@ impl DropShaders {
 
 impl DropShaders {
     /// A flat grey stand-in app, shaped like a real one (offscreen scenes, tests).
-    pub fn fake_app(&self, drop: &Drop, page: Size, scale: f64, grey: f32) -> PixelShaderElement {
+    pub fn fake_app(
+        &self,
+        drop: &Drop,
+        page: Size,
+        scale: f64,
+        grey: f32,
+        alpha: f32,
+    ) -> PixelShaderElement {
         let (area, mut uniforms) = shader_inputs(drop, page, scale, 0.0);
         uniforms.push(Uniform::new("grey", grey));
         PixelShaderElement::new(
             self.fake_app.clone(),
             area,
             None,
-            1.0,
+            alpha,
             uniforms,
             Kind::Unspecified,
         )
