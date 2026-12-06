@@ -192,7 +192,7 @@ impl ClippedSurface {
         page: Size,
         scale: f64,
     ) -> Self {
-        let half = drop.inner_half();
+        let half = drop.inner_half(page);
         Self {
             inner,
             program,
@@ -363,10 +363,10 @@ fn shader_inputs(
     let uniforms = vec![
         Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
         Uniform::new("outline", (half.w as f32, half.h as f32)),
-        Uniform::new(
-            "content",
-            ((drop.content.w / 2.0) as f32, (drop.content.h / 2.0) as f32),
-        ),
+        Uniform::new("content", {
+            let inner = drop.inner_half(page);
+            (inner.w as f32, inner.h as f32)
+        }),
         Uniform::new("offset", (offset.0 as f32, offset.1 as f32)),
         Uniform::new("n", drop.exponent(page) as f32),
         Uniform::new("px", (1.0 / scale) as f32),

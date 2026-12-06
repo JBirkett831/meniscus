@@ -153,7 +153,8 @@ fn clicking_a_lower_window_focuses_it_and_its_keyboard() {
     let a_drop = snap.page.drop(ids[0]).unwrap();
 
     // Just inside a's left edge, where b (offset by 32 px) doesn't reach.
-    meniscus.pointer_motion(a_drop.content_origin().x + 5.0, a_drop.centre.y);
+    let inner = a_drop.inner_half(snap.page.size());
+    meniscus.pointer_motion(a_drop.centre.x - inner.w + 5.0, a_drop.centre.y);
     meniscus.pointer_button(BTN_LEFT, true);
     meniscus.pointer_button(BTN_LEFT, false);
     let snap = eventually(&meniscus, |s| s.page.focused() == Some(ids[0]));

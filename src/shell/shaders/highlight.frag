@@ -17,7 +17,7 @@ void main() {
 
     // A faint sheen just inside the app's edge, on the same side.
     float a_in = -app_distance(p);
-    float sheen = 0.10 * pow(toward, 4.0) * exp(-max(a_in, 0.0) / max(band * 0.8, px)) * in_content(p);
+    float sheen = 0.10 * pow(toward, 4.0) * exp(-max(a_in, 0.0) / max(band * 0.25, px)) * in_content(p);
 
     float a = clamp(glow + sheen, 0.0, 1.0) * inside;
     gl_FragColor = finish(vec4(a, a, a, a));

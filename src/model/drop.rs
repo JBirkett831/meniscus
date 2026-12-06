@@ -10,9 +10,10 @@
 //! scroll on to resize); the outline is the inner shape grown by the ring.
 //!
 //! A drop's size is one number on a scale from a tiny droplet to a puddle that
-//! nearly fills the page. The exponent stays at 2 (oval) for most of the scale
-//! and rises to `PUDDLE_EXPONENT` near the top, so big drops spread out and
-//! show almost all of the app.
+//! nearly fills the page. Near the bottom of the scale the shape rounds off
+//! into a perfect circle (cut from the middle of the app); the exponent stays
+//! at 2 (oval) for most of the scale and rises to `PUDDLE_EXPONENT` near the
+//! top, so big drops spread out and show almost all of the app.
 
 use super::shape::{Point, Size};
 
@@ -22,16 +23,19 @@ pub const OVAL_EXPONENT: f64 = 2.0;
 pub const PUDDLE_EXPONENT: f64 = 12.0;
 /// Where on the scale (0 = droplet, 1 = puddle) drops start to spread.
 pub const SPREAD_START: f64 = 0.6;
-/// A droplet's outline is this wide along its longer side.
+/// Below this point on the scale drops round off toward a circle; at 0 they
+/// are perfect circles.
+pub const CIRCLE_END: f64 = 0.25;
+/// A droplet is a circle this wide, ring included.
 pub const DROPLET_ACROSS: f64 = 32.0;
 /// Space left between a puddle and the page edge.
 pub const PUDDLE_MARGIN: f64 = 24.0;
 /// The water ring's width, as a share of the content's shorter half-side...
-pub const RING_SHARE: f64 = 0.12;
+pub const RING_SHARE: f64 = 0.22;
 /// ...but never thinner than this...
-pub const MIN_RING: f64 = 2.0;
+pub const MIN_RING: f64 = 3.0;
 /// ...or wider than this, in logical px.
-pub const MAX_RING: f64 = 22.0;
+pub const MAX_RING: f64 = 40.0;
 
 /// Which part of a drop a point is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,13 +71,13 @@ impl Drop {
 
     /// Content size of the smallest drop with this aspect ratio.
     pub fn droplet_content(aspect: f64) -> Size {
-        // A droplet's longer side is DROPLET_ACROSS, including its ring
-        // (which is MIN_RING at this size).
-        let long = DROPLET_ACROSS - 2.0 * MIN_RING;
+        // A droplet is a circle DROPLET_ACROSS wide, ring included (the ring
+        // is MIN_RING at this size), cut from the app's shorter side.
+        let short = DROPLET_ACROSS - 2.0 * MIN_RING;
         if aspect >= 1.0 {
-            Size::new(long, long / aspect)
+            Size::new(short * aspect, short)
         } else {
-            Size::new(long * aspect, long)
+            Size::new(short, short / aspect)
         }
     }
 
@@ -120,9 +124,19 @@ impl Drop {
         OVAL_EXPONENT + (PUDDLE_EXPONENT - OVAL_EXPONENT) * smooth
     }
 
-    /// Half-width and half-height of the part of the app that shows.
-    pub fn inner_half(&self) -> Size {
-        Size::new(self.content.w / 2.0, self.content.h / 2.0)
+    /// How round the drop is: 1 = a perfect circle, 0 = the app's own shape.
+    pub fn roundness(&self, page: Size) -> f64 {
+        let u = (self.scale_position(page) / CIRCLE_END).clamp(0.0, 1.0);
+        1.0 - u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Half-width and half-height of the part of the app that shows. Small
+    /// drops pull the longer side in toward a circle.
+    pub fn inner_half(&self, page: Size) -> Size {
+        let (w, h) = (self.content.w / 2.0, self.content.h / 2.0);
+        let r = w.min(h);
+        let k = self.roundness(page);
+        Size::new(w + (r - w) * k, h + (r - h) * k)
     }
 
     /// Width of this drop's water ring.
@@ -131,9 +145,10 @@ impl Drop {
     }
 
     /// Half-width and half-height of the outline (app plus water ring).
-    pub fn outline_half(&self, _page: Size) -> Size {
+    pub fn outline_half(&self, page: Size) -> Size {
         let ring = self.ring();
-        Size::new(self.content.w / 2.0 + ring, self.content.h / 2.0 + ring)
+        let inner = self.inner_half(page);
+        Size::new(inner.w + ring, inner.h + ring)
     }
 
     /// The content rectangle's top-left corner.
@@ -148,7 +163,7 @@ impl Drop {
         let dx = p.x - self.centre.x;
         let dy = p.y - self.centre.y;
         let n = self.exponent(page);
-        if superellipse(dx, dy, self.inner_half(), n) <= 1.0 {
+        if superellipse(dx, dy, self.inner_half(page), n) <= 1.0 {
             Region::Content
         } else if superellipse(dx, dy, self.outline_half(page), n) <= 1.0 {
             Region::Water
@@ -294,25 +309,57 @@ mod tests {
 
     #[test]
     fn regions() {
-        let d = drop(400.0, 300.0); // ring 18
+        let d = drop(600.0, 400.0);
         let c = d.centre;
+        let inner = d.inner_half(PAGE);
+        let ring = d.ring();
         assert_eq!(d.region(c, PAGE), Region::Content);
-        // Straight right: app up to 200, water up to 218.
-        assert_eq!(
-            d.region(Point::new(c.x + 195.0, c.y), PAGE),
-            Region::Content
-        );
-        assert_eq!(d.region(Point::new(c.x + 210.0, c.y), PAGE), Region::Water);
-        assert_eq!(
-            d.region(Point::new(c.x + 220.0, c.y), PAGE),
-            Region::Outside
-        );
+        // Straight right: app, then the water ring, then the page.
+        let right = |x: f64| d.region(Point::new(c.x + x, c.y), PAGE);
+        assert_eq!(right(inner.w - 2.0), Region::Content);
+        assert_eq!(right(inner.w + ring / 2.0), Region::Water);
+        assert_eq!(right(inner.w + ring + 2.0), Region::Outside);
         // The empty corner of the bounding box is outside the oval.
         let half = d.outline_half(PAGE);
         assert_eq!(
             d.region(Point::new(c.x + half.w - 1.0, c.y + half.h - 1.0), PAGE),
             Region::Outside
         );
+    }
+
+    #[test]
+    fn the_smallest_drops_are_perfect_circles() {
+        for aspect in [1.6, 0.5, 3.0] {
+            let d = Drop::new(Point::new(0.0, 0.0), Drop::droplet_content(aspect));
+            let half = d.outline_half(PAGE);
+            assert!(close(half.w, half.h), "aspect {aspect}: {half:?}");
+            assert!(close(half.w * 2.0, DROPLET_ACROSS));
+            assert_eq!(d.exponent(PAGE), OVAL_EXPONENT);
+        }
+    }
+
+    #[test]
+    fn drops_round_off_smoothly_as_they_shrink() {
+        let aspect = 1.6;
+        let low = Drop::droplet_content(aspect).w;
+        let high = Drop::puddle_content(aspect, PAGE).w;
+        let mut last = 1.0 + EPS;
+        for i in 0..=200 {
+            let w = low + (high - low) * i as f64 / 200.0;
+            let d = drop(w, w / aspect);
+            let half = d.inner_half(PAGE);
+            let ratio = half.w / half.h;
+            assert!(ratio >= 1.0 - EPS && ratio <= aspect + EPS);
+            let k = d.roundness(PAGE);
+            assert!(k <= last, "roundness must only fall as the drop grows");
+            last = k;
+            if d.scale_position(PAGE) >= CIRCLE_END {
+                assert!(
+                    close(ratio, aspect),
+                    "past CIRCLE_END the drop has the app's shape"
+                );
+            }
+        }
     }
 
     #[test]
