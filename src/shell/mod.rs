@@ -136,6 +136,8 @@ pub struct MeniscusState {
     pub x_display: Option<u32>,
     pub(crate) helpers: Vec<std::process::Child>,
     pub session: Option<session::SessionPlan>,
+    /// Switch to text console N (Ctrl+Alt+F1…F12), on the hardware.
+    pub vt_switch: Option<Box<dyn FnMut(i32)>>,
     /// Screen copies waiting to be drawn.
     pub(crate) copies: Vec<screencopy::PendingCopy>,
     /// A layer surface (say a notification) that took the keyboard when clicked.
@@ -280,6 +282,7 @@ impl MeniscusState {
             x_display: None,
             helpers: Vec::new(),
             session: None,
+            vt_switch: None,
             cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(
                 &dh,
             ),

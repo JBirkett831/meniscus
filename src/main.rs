@@ -5,11 +5,6 @@ use meniscus::{
 use tracing_subscriber::EnvFilter;
 
 fn main() {
-    // Log level comes from RUST_LOG, e.g. RUST_LOG=debug. Default: info.
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
-
     let args = match cli::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
@@ -18,8 +13,35 @@ fn main() {
         }
     };
 
+    // Log level comes from RUST_LOG, e.g. RUST_LOG=debug. Default: info.
+    // On the real screen the console can't show logs, so they go to a file.
+    let filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let log_file = (args.backend == BackendKind::Tty)
+        .then(backend::tty::log_path)
+        .flatten()
+        .and_then(|path| {
+            std::fs::create_dir_all(path.parent()?).ok()?;
+            let file = std::fs::File::create(&path).ok()?;
+            eprintln!("meniscus: logging to {}", path.display());
+            Some(file)
+        });
+    match log_file {
+        Some(file) => tracing_subscriber::fmt()
+            .with_env_filter(filter())
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init(),
+        None => tracing_subscriber::fmt().with_env_filter(filter()).init(),
+    }
+    // A crash on the real screen should leave a trace in the log too.
+    std::panic::set_hook(Box::new(|info| {
+        tracing::error!("meniscus crashed: {info}");
+        eprintln!("meniscus crashed: {info}");
+    }));
+
     let result = match args.backend {
         BackendKind::Winit => backend::winit::run(&args),
+        BackendKind::Tty => backend::tty::run(&args),
         BackendKind::Offscreen if args.shot_after.is_some() => backend::offscreen::live(&args),
         BackendKind::Offscreen => match args.bench {
             Some(frames) => {

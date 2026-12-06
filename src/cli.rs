@@ -7,6 +7,8 @@ pub enum BackendKind {
     Winit,
     /// No window: draw a test scene to a PNG (or time it with `--bench`).
     Offscreen,
+    /// The real screen: run from a text console or as the login session.
+    Tty,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--backend" => match iter.next().as_deref() {
                 Some("winit") => backend = BackendKind::Winit,
                 Some("offscreen") => backend = BackendKind::Offscreen,
+                Some("tty") => backend = BackendKind::Tty,
                 Some(other) => return Err(format!("unknown backend: {other}")),
                 None => return Err("--backend needs a value".into()),
             },

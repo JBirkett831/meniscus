@@ -43,6 +43,8 @@ enum KeyOutcome {
     Action(Action),
     /// A key for the open ring: its keysym and the character it types.
     Ring(u32, Option<char>),
+    /// Switch to text console N.
+    SwitchVt(i32),
 }
 
 /// The left mouse button (Linux input event code BTN_LEFT).
@@ -69,6 +71,11 @@ pub(crate) struct InputState {
 impl MeniscusState {
     pub fn pointer_location(&self) -> Point<f64, Logical> {
         self.input.pointer
+    }
+
+    /// Where the input device last put the pointer (relative mice add to it).
+    pub fn raw_pointer_location(&self) -> Point<f64, Logical> {
+        self.input.raw_pointer
     }
 
     fn mods(&self) -> Mods {
@@ -115,6 +122,13 @@ impl MeniscusState {
                     shift: m.shift,
                     logo: m.logo,
                 };
+                // Ctrl+Alt+F1…F12 switch consoles, always (even locked).
+                if let Some(vt) = crate::backend::tty::vt_for_keysym(keysym.modified_sym().raw())
+                    && me.vt_switch.is_some()
+                {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::SwitchVt(vt)));
+                }
                 // Locked: every key is the lock screen's, no shortcut works.
                 if me.is_locked() {
                     return FilterResult::Forward;
@@ -142,6 +156,12 @@ impl MeniscusState {
         match outcome {
             Some(KeyOutcome::Action(action)) => self.run_action(action),
             Some(KeyOutcome::Ring(sym, text)) => self.ring_key(sym, text),
+            Some(KeyOutcome::SwitchVt(vt)) => {
+                self.release_all_input(time);
+                if let Some(switch) = self.vt_switch.as_mut() {
+                    switch(vt);
+                }
+            }
             None => {}
         }
     }
