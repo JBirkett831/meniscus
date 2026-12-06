@@ -67,6 +67,8 @@ pub struct State {
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
     /// The states (raw xdg_toplevel state numbers) in each toplevel's latest configure.
     pub last_states: HashMap<ObjectId, Vec<u32>>,
+    /// Key events the client got.
+    pub keys: usize,
     /// Frame callbacks that have fired.
     pub frames_done: HashSet<ObjectId>,
     /// Activation tokens meniscus handed out, by token object.
@@ -387,6 +389,7 @@ impl Dispatch<WlKeyboard, ()> for State {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface.id()),
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key { .. } => state.keys += 1,
             _ => {}
         }
     }

@@ -13,6 +13,7 @@ cgmath = "0.18"
 png = "0.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+fontdue = "0.9.5"
 
 [dev-dependencies]
 wayland-client = "0.31"

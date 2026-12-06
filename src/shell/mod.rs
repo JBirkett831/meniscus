@@ -8,6 +8,7 @@ pub mod launcher;
 pub mod render;
 mod signal;
 pub mod spawn;
+pub mod text;
 
 use std::{collections::HashMap, ffi::OsString, time::Instant};
 
@@ -107,6 +108,13 @@ pub struct MeniscusState {
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
     pub(crate) pending_links: Vec<signal::PendingLink>,
+    /// The half-ring launcher, while open.
+    pub launcher: Option<launcher::OpenRing>,
+    /// Where to look for installed apps.
+    pub app_dirs: Vec<std::path::PathBuf>,
+    pub(crate) text: text::Text,
+    /// Commands meniscus was asked to start, newest last (at most 64).
+    pub spawned: Vec<Vec<String>>,
 }
 
 impl MeniscusState {
@@ -197,6 +205,10 @@ impl MeniscusState {
             wire_cache: HashMap::new(),
             input: input::InputState::default(),
             pending_links: Vec::new(),
+            launcher: None,
+            app_dirs: launcher::application_dirs(),
+            text: text::Text::load(),
+            spawned: Vec::new(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -325,6 +337,13 @@ impl MeniscusState {
     /// the app should get the input) the app surface and its position.
     pub fn hit(&self, pos: SPoint<f64, Logical>) -> Option<Hit> {
         let p = from_spoint(pos);
+        // The open ring sits above everything.
+        if let Some(open) = &self.launcher
+            && open.ring.hit(p, open.matches().len(), self.page.size())
+                != crate::model::ring::RingHit::Outside
+        {
+            return None;
+        }
         // Beads sit on top of everything.
         if self.page.bead_at(p).is_some() {
             return None;

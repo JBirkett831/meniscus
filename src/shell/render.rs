@@ -62,7 +62,18 @@ impl MeniscusState {
         };
         let page = self.page.size();
         let mut elements = Vec::new();
-        // Beads sit on top of everything.
+        // The open ring is above everything.
+        if let (Some(shaders), Some(open)) = (&shaders, self.launcher.clone()) {
+            elements.extend(super::launcher::ring_elements(
+                &open,
+                shaders,
+                &mut self.text,
+                renderer,
+                page,
+                scale,
+            ));
+        }
+        // Then beads.
         if let Some(shaders) = &shaders {
             for id in self.page.beads() {
                 if let Some(at) = self.page.bead_position(id) {

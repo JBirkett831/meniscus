@@ -59,7 +59,7 @@ pub struct FakeWindow {
 }
 
 pub const SCENES: &[&str] = &[
-    "one", "sizes", "spread", "puddle", "stack", "wires", "beads",
+    "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -68,6 +68,8 @@ pub const SCENES: &[&str] = &[
 pub struct Links {
     pub wires: Vec<(usize, usize)>,
     pub beads: Vec<usize>,
+    /// The half-ring, open, with these app names and this filter typed.
+    pub ring: Option<(Vec<&'static str>, &'static str)>,
 }
 
 /// The wires and beads in a named scene.
@@ -76,13 +78,38 @@ pub fn scene_links(name: &str) -> Links {
         // 0 and 3 are joined by a wire that passes under drop 1.
         "wires" => Links {
             wires: vec![(0, 1), (1, 2), (0, 3)],
-            beads: vec![],
+            ..Links::default()
+        },
+        "ring" => Links {
+            wires: vec![(0, 1)],
+            ring: Some((
+                vec![
+                    "Blender",
+                    "Discover",
+                    "Dolphin",
+                    "Element",
+                    "Firefox",
+                    "Gwenview",
+                    "kitty",
+                    "KCalc",
+                    "Kate",
+                    "Konsole",
+                    "LibreOffice Calc",
+                    "LibreOffice Writer",
+                    "Okular",
+                    "Spectacle",
+                    "System Settings",
+                ],
+                "",
+            )),
+            ..Links::default()
         },
         // Drop 1 is put away on its wire to 0; 3 and 4 have no wire, so
         // their beads go to the corner.
         "beads" => Links {
             wires: vec![(0, 1), (0, 2)],
             beads: vec![1, 3, 4],
+            ..Links::default()
         },
         // Ten wires among the ten drops (the frame-time budget includes them).
         "stack" => Links {
@@ -98,7 +125,7 @@ pub fn scene_links(name: &str) -> Links {
                 (0, 9),
                 (5, 7),
             ],
-            beads: vec![],
+            ..Links::default()
         },
         _ => Links::default(),
     }
@@ -141,6 +168,10 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             at(980.0, 380.0, 460.0, 300.0, 0.86),
             at(1560.0, 700.0, 380.0, 240.0, 0.78),
             at(1500.0, 300.0, 240.0, 160.0, 0.82),
+        ],
+        "ring" => vec![
+            at(1100.0, 420.0, 640.0, 400.0, 0.84),
+            at(1640.0, 820.0, 340.0, 220.0, 0.80),
         ],
         "beads" => vec![
             at(620.0, 460.0, 520.0, 330.0, 0.82),
@@ -254,7 +285,34 @@ pub fn render_windows(
     let shaders = DropShaders::get(&mut renderer)?;
     let (w, h) = ((page.w * scale) as i32, (page.h * scale) as i32);
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
-    let elements = scene_elements(&shaders, windows, links, page, scale);
+    let mut elements = Vec::new();
+    if let Some((names, filter)) = &links.ring {
+        let open = crate::shell::launcher::OpenRing {
+            ring: crate::model::ring::Ring {
+                filter: filter.to_string(),
+                ..Default::default()
+            },
+            apps: names
+                .iter()
+                .map(|n| crate::model::desktop::DesktopEntry {
+                    id: format!("{n}.desktop"),
+                    name: n.to_string(),
+                    argv: vec![n.to_lowercase()],
+                    try_exec: None,
+                })
+                .collect(),
+        };
+        let mut text = crate::shell::text::Text::load();
+        elements.extend(crate::shell::launcher::ring_elements(
+            &open,
+            &shaders,
+            &mut text,
+            &mut renderer,
+            page,
+            scale,
+        ));
+    }
+    elements.extend(scene_elements(&shaders, windows, links, page, scale));
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
     let mut fb = renderer.bind(&mut texture)?;
     let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;

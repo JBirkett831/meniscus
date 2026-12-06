@@ -44,6 +44,10 @@ impl MeniscusState {
         let Some((program, args)) = argv.split_first() else {
             return;
         };
+        if self.spawned.len() >= 64 {
+            self.spawned.remove(0);
+        }
+        self.spawned.push(argv.to_vec());
         let Some(socket) = self.socket_name.clone() else {
             tracing::warn!(program, "no socket to start apps on");
             return;

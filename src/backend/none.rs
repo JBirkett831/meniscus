@@ -37,6 +37,10 @@ pub const SIZE: (i32, i32) = (1920, 1080);
 pub struct Snapshot {
     pub page: Page,
     pub keyboard_focus: Option<WindowId>,
+    /// The half-ring, if open: its state and the names it shows, in order.
+    pub ring: Option<(crate::model::ring::Ring, Vec<String>)>,
+    /// Commands meniscus was asked to start (headless never starts them).
+    pub spawned: Vec<Vec<String>>,
 }
 
 enum Command {
@@ -48,6 +52,7 @@ enum Command {
     /// Vertical scroll, in logical px (positive = down).
     Scroll(f64),
     FocusLost,
+    AppDirs(Vec<std::path::PathBuf>),
     Stop,
 }
 
@@ -141,6 +146,11 @@ impl Headless {
         self.send(Command::Scroll(amount));
     }
 
+    /// Look for installed apps in these directories instead of the system's.
+    pub fn set_app_dirs(&self, dirs: Vec<std::path::PathBuf>) {
+        self.send(Command::AppDirs(dirs));
+    }
+
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
         self.send(Command::FocusLost);
@@ -179,9 +189,19 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 .get_keyboard()
                 .and_then(|k| k.current_focus())
                 .and_then(|s| state.window_id_for_surface(&s));
+            let ring = state.launcher.as_ref().map(|open| {
+                let names = open
+                    .matches()
+                    .into_iter()
+                    .map(|i| open.apps[i].name.clone())
+                    .collect();
+                (open.ring.clone(), names)
+            });
             let _ = reply.send(Snapshot {
                 page: state.page_snapshot(),
                 keyboard_focus,
+                ring,
+                spawned: state.spawned.clone(),
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
@@ -194,6 +214,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
             state.pointer_axis(frame);
         }
         Command::FocusLost => state.release_all_input(time),
+        Command::AppDirs(dirs) => state.app_dirs = dirs,
         Command::Stop => state.quit(),
     }
 }

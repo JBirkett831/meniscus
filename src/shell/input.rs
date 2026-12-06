@@ -38,6 +38,13 @@ pub fn scroll_notches(frame: &AxisFrame) -> f64 {
     }
 }
 
+/// What a key press turned out to be.
+enum KeyOutcome {
+    Action(Action),
+    /// A key for the open ring: its keysym and the character it types.
+    Ring(u32, Option<char>),
+}
+
 /// The left mouse button (Linux input event code BTN_LEFT).
 pub const BTN_LEFT: u32 = 0x110;
 
@@ -89,8 +96,8 @@ impl MeniscusState {
             KeyState::Released
         };
         let raw = keycode.raw();
-        let action = keyboard
-            .input::<Option<Action>, _>(self, keycode, state, serial, time, |me, m, keysym| {
+        let outcome = keyboard
+            .input::<Option<KeyOutcome>, _>(self, keycode, state, serial, time, |me, m, keysym| {
                 if !pressed {
                     return if me.input.swallowed.remove(&raw) {
                         FilterResult::Intercept(None)
@@ -104,17 +111,30 @@ impl MeniscusState {
                     shift: m.shift,
                     logo: m.logo,
                 };
-                match bindings.action(mods, keysym.modified_sym().raw()) {
+                let sym = keysym.modified_sym();
+                let action = bindings.action(mods, sym.raw());
+                // While the ring is open every key is the ring's; only
+                // toggling it and quitting still work as shortcuts.
+                if me.launcher.is_some() {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(match action {
+                        Some(a @ (Action::ToggleRing | Action::Quit)) => KeyOutcome::Action(a),
+                        _ => KeyOutcome::Ring(sym.raw(), sym.key_char()),
+                    }));
+                }
+                match action {
                     Some(action) => {
                         me.input.swallowed.insert(raw);
-                        FilterResult::Intercept(Some(action))
+                        FilterResult::Intercept(Some(KeyOutcome::Action(action)))
                     }
                     None => FilterResult::Forward,
                 }
             })
             .flatten();
-        if let Some(action) = action {
-            self.run_action(action);
+        match outcome {
+            Some(KeyOutcome::Action(action)) => self.run_action(action),
+            Some(KeyOutcome::Ring(sym, text)) => self.ring_key(sym, text),
+            None => {}
         }
     }
 
@@ -136,6 +156,7 @@ impl MeniscusState {
                     self.put_away(id);
                 }
             }
+            Action::ToggleRing => self.toggle_ring(),
             Action::Quit => self.quit(),
         }
     }
@@ -156,6 +177,9 @@ impl MeniscusState {
             // The wire being drawn follows the pointer.
             self.needs_redraw = true;
             return;
+        }
+        if self.launcher.is_some() {
+            self.ring_motion();
         }
         self.refresh_pointer_focus(time);
     }
@@ -223,11 +247,34 @@ impl MeniscusState {
             return;
         }
 
+        // While the ring is open, every button is the ring's.
+        if self.launcher.is_some() {
+            if pressed {
+                self.input.focus_only.insert(button);
+            }
+            self.ring_button(button, pressed);
+            if !pressed {
+                self.input.focus_only.remove(&button);
+            }
+            return;
+        }
+
         if pressed && !pointer.is_grabbed() {
             // Windows may have moved or appeared since the pointer last moved.
             self.refresh_pointer_focus(time);
             // A click on a bead brings its drop back.
             let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+            // A click in the bottom-left corner (not on an app) opens the ring.
+            if button == BTN_LEFT
+                && crate::model::ring::in_corner(p, self.page.size())
+                && self
+                    .hit(self.input.pointer)
+                    .is_none_or(|h| h.surface.is_none())
+            {
+                self.input.focus_only.insert(button);
+                self.open_ring();
+                return;
+            }
             if let Some(bead) = self.page.bead_at(p) {
                 if button == BTN_LEFT {
                     self.restore(bead);
@@ -325,6 +372,11 @@ impl MeniscusState {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        // While the ring is open, scrolling turns it; nothing reaches apps.
+        if self.launcher.is_some() {
+            self.ring_scroll(scroll_notches(&frame));
+            return;
+        }
         if !pointer.is_grabbed()
             && let Some(hit) = self.hit(self.input.pointer)
         {

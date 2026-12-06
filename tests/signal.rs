@@ -425,3 +425,164 @@ fn a_bead_whose_app_closes_is_gone_with_its_wires() {
     let snap = eventually(&meniscus, |s| s.page.beads().is_empty());
     assert!(snap.page.signal().wires().is_empty());
 }
+
+// ---- The half-ring ----
+
+/// evdev key codes + 8.
+const KEY_SPACE: u32 = 57 + 8;
+const KEY_ESC: u32 = 1 + 8;
+const KEY_ENTER: u32 = 28 + 8;
+const KEY_BACKSPACE: u32 = 14 + 8;
+const KEY_DOWN: u32 = 108 + 8;
+const KEY_F: u32 = 33 + 8;
+const KEY_I: u32 = 23 + 8;
+const KEY_L: u32 = 38 + 8;
+
+fn tap(meniscus: &Headless, key: u32) {
+    meniscus.key(key, true);
+    meniscus.key(key, false);
+}
+
+/// A folder of three apps; meniscus is told to look there.
+fn with_apps(meniscus: &Headless, name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("meniscus-ring-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    app(
+        "firefox.desktop",
+        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+    );
+    app(
+        "files.desktop",
+        "[Desktop Entry]\nType=Application\nName=Files\nExec=dolphin --new-window\n",
+    );
+    app(
+        "top.desktop",
+        "[Desktop Entry]\nType=Application\nName=Top\nExec=htop\nTerminal=true\n",
+    );
+    meniscus.set_app_dirs(vec![dir.clone()]);
+    dir
+}
+
+fn open_with_alt_space(meniscus: &Headless) -> Snapshot {
+    meniscus.key(KEY_LEFTALT, true);
+    tap(meniscus, KEY_SPACE);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(meniscus, |s| s.ring.is_some())
+}
+
+#[test]
+fn alt_space_opens_the_ring_with_the_installed_apps() {
+    let meniscus = Headless::start();
+    let _dir = with_apps(&meniscus, "open");
+    let snap = open_with_alt_space(&meniscus);
+    let (_, names) = snap.ring.unwrap();
+    assert_eq!(names, vec!["Files", "Firefox", "Top"]);
+    tap(&meniscus, KEY_ESC);
+    assert!(
+        eventually(&meniscus, |s| s.ring.is_none())
+            .spawned
+            .is_empty()
+    );
+}
+
+#[test]
+fn typing_filters_and_return_launches_the_first_match() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    client.roundtrip();
+    let _dir = with_apps(&meniscus, "type");
+    open_with_alt_space(&meniscus);
+    // (Alt itself reaches the app, as modifiers do; what's typed next must not.)
+    client.roundtrip();
+    client.state.keys = 0;
+    for key in [KEY_F, KEY_I, KEY_L] {
+        tap(&meniscus, key);
+    }
+    let snap = meniscus.snapshot();
+    let (ring, names) = snap.ring.unwrap();
+    assert_eq!(ring.filter, "fil");
+    assert_eq!(names, vec!["Files"]);
+    tap(&meniscus, KEY_BACKSPACE);
+    tap(&meniscus, KEY_BACKSPACE);
+    let (_, names) = meniscus.snapshot().ring.unwrap();
+    assert_eq!(names, vec!["Files", "Firefox"], "'f' again");
+    tap(&meniscus, KEY_DOWN);
+    tap(&meniscus, KEY_ENTER);
+    let snap = eventually(&meniscus, |s| s.ring.is_none());
+    assert_eq!(snap.spawned, vec![vec!["firefox".to_string()]]);
+    client.roundtrip();
+    assert_eq!(client.state.keys, 0, "the app saw none of those keys");
+}
+
+#[test]
+fn clicking_a_name_launches_it_and_clicking_away_closes() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    let _dir = with_apps(&meniscus, "click");
+
+    // A click in the bottom-left corner opens the ring.
+    let page = meniscus.snapshot().page.size();
+    meniscus.pointer_motion(8.0, page.h - 8.0);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = eventually(&meniscus, |s| s.ring.is_some());
+
+    // Click the third name: a terminal app, so it runs in kitty.
+    let (ring, names) = snap.ring.unwrap();
+    let row = ring.rows(names.len(), page)[2];
+    meniscus.pointer_motion(row.start.x + 15.0, row.start.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = eventually(&meniscus, |s| s.ring.is_none());
+    assert_eq!(
+        snap.spawned,
+        vec![vec!["kitty".to_string(), "-e".into(), "htop".into()]]
+    );
+
+    // Open again, then click on the app's drop: the ring closes and the app
+    // doesn't get the click.
+    open_with_alt_space(&meniscus);
+    let c = meniscus.snapshot().page.drop(A).unwrap().centre;
+    meniscus.pointer_motion(c.x, c.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = eventually(&meniscus, |s| s.ring.is_none());
+    assert_eq!(snap.spawned.len(), 1);
+    client.roundtrip();
+    assert!(
+        client.state.buttons.is_empty(),
+        "app saw {:?}",
+        client.state.buttons
+    );
+}
+
+#[test]
+fn a_desktop_file_cannot_run_shell_syntax() {
+    let meniscus = Headless::start();
+    let dir = with_apps(&meniscus, "shell");
+    std::fs::write(
+        dir.join("evil.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Aaa\nExec=sh -c \"echo pwned > /tmp/x\"; reboot\n",
+    )
+    .unwrap();
+    open_with_alt_space(&meniscus);
+    tap(&meniscus, KEY_ENTER);
+    let snap = eventually(&meniscus, |s| s.ring.is_none());
+    // Exactly the words in the file, as separate arguments: no shell runs it
+    // unless the file names one, and ';' is just text.
+    assert_eq!(
+        snap.spawned,
+        vec![vec![
+            "sh".to_string(),
+            "-c".into(),
+            "echo pwned > /tmp/x;".into(),
+            "reboot".into()
+        ]]
+    );
+}

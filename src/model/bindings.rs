@@ -28,6 +28,8 @@ pub enum Action {
     TogglePuddle,
     /// Put the focused drop away as a bead.
     PutAway,
+    /// Open or close the half-ring launcher.
+    ToggleRing,
     Quit,
 }
 
@@ -37,6 +39,7 @@ pub mod keysym {
     pub const E: u32 = 0x0065;
     pub const F: u32 = 0x0066;
     pub const M: u32 = 0x006d;
+    pub const SPACE: u32 = 0x0020;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -78,6 +81,7 @@ impl Bindings {
             (false, keysym::Q) => Some(Action::CloseFocused),
             (false, keysym::F) => Some(Action::TogglePuddle),
             (false, keysym::M) => Some(Action::PutAway),
+            (false, keysym::SPACE) => Some(Action::ToggleRing),
             (true, keysym::E) => Some(Action::Quit),
             _ => None,
         }

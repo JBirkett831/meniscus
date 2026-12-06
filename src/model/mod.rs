@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod desktop;
 pub mod drop;
+pub mod ring;
 pub mod shape;
 pub mod signal;
 

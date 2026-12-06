@@ -44,6 +44,8 @@ smithay::backend::renderer::element::render_elements! {
     Surface=ClippedSurface,
     /// The same, shrunk into a mini view.
     Scaled=RescaleRenderElement<ClippedSurface>,
+    /// Text (the half-ring's names).
+    Text=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Shader=PixelShaderElement,
 }
 
@@ -56,6 +58,7 @@ pub struct DropShaders {
     clip: GlesTexProgram,
     wire: GlesPixelProgram,
     bead: GlesPixelProgram,
+    ring: GlesPixelProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -125,6 +128,16 @@ impl DropShaders {
                 UniformName::new("px", UniformType::_1f),
             ],
         )?;
+        let ring = renderer.compile_custom_pixel_shader(
+            include_str!("shaders/ring.frag"),
+            &[
+                UniformName::new("area", UniformType::_2f),
+                UniformName::new("inner", UniformType::_1f),
+                UniformName::new("outer", UniformType::_1f),
+                UniformName::new("pill", UniformType::_4f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
         let shaders = DropShaders {
             water,
             highlight,
@@ -132,6 +145,7 @@ impl DropShaders {
             clip,
             wire,
             bead,
+            ring,
         };
         renderer
             .egl_context()
@@ -181,6 +195,34 @@ impl DropShaders {
             None,
             1.0,
             uniforms,
+            Kind::Unspecified,
+        )
+    }
+
+    /// The half-ring's band on a page of height `page_h`, with a pill behind
+    /// `pill` (x, y-up from the bottom, width, height; width 0 = none).
+    pub fn ring(&self, page_h: f64, pill: (f64, f64, f64, f64), scale: f64) -> PixelShaderElement {
+        use crate::model::ring::{BAND_IN, BAND_OUT, RADIUS};
+        let reach = (RADIUS + BAND_OUT + 30.0).ceil();
+        let top = (page_h - reach).floor();
+        PixelShaderElement::new(
+            self.ring.clone(),
+            Rectangle::new(
+                (0, top as i32).into(),
+                (reach as i32, (page_h - top).ceil() as i32).into(),
+            ),
+            None,
+            1.0,
+            vec![
+                Uniform::new("area", (reach as f32, (page_h - top) as f32)),
+                Uniform::new("inner", (RADIUS - BAND_IN) as f32),
+                Uniform::new("outer", (RADIUS + BAND_OUT) as f32),
+                Uniform::new(
+                    "pill",
+                    (pill.0 as f32, pill.1 as f32, pill.2 as f32, pill.3 as f32),
+                ),
+                Uniform::new("px", (1.0 / scale) as f32),
+            ],
             Kind::Unspecified,
         )
     }
