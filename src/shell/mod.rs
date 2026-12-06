@@ -5,6 +5,7 @@ pub mod drops;
 mod handlers;
 pub mod input;
 pub mod render;
+mod signal;
 pub mod spawn;
 
 use std::{collections::HashMap, ffi::OsString, time::Instant};
@@ -101,16 +102,8 @@ pub struct MeniscusState {
     pub(crate) drop_cache: HashMap<WindowId, render::CachedDrop>,
 
     pub(crate) input: input::InputState,
-    /// Activation tokens handed out, recorded for wires (milestone 3).
-    pub activations: Vec<Activation>,
-}
-
-/// One xdg-activation request: an app asked to bring `target` forward, using
-/// a token created for `app_id`. Milestone 3 turns these into wires.
-#[derive(Debug, Clone)]
-pub struct Activation {
-    pub app_id: Option<String>,
-    pub target: Option<WindowId>,
+    /// Activations waiting for their target window to appear.
+    pub(crate) pending_links: Vec<signal::PendingLink>,
 }
 
 impl MeniscusState {
@@ -199,7 +192,7 @@ impl MeniscusState {
             requested: HashMap::new(),
             drop_cache: HashMap::new(),
             input: input::InputState::default(),
-            activations: Vec::new(),
+            pending_links: Vec::new(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -483,6 +476,14 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
+    /// Bring a bead back as its drop.
+    pub fn restore(&mut self, id: WindowId) {
+        if self.page.restore(id) {
+            self.needs_redraw = true;
+            self.sync_focus();
+        }
+    }
+
     /// Ask the focused window to close (like clicking its close button).
     pub fn close_focused(&mut self) {
         if let Some(toplevel) = self
@@ -512,6 +513,7 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64));
         self.windows.push((id, window));
         self.sync_focus();
+        self.link_new_window(id);
         self.update_surface_outputs();
         let time = self.now_ms();
         self.refresh_pointer_focus(time);

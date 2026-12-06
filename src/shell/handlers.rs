@@ -54,9 +54,7 @@ use smithay::{
     },
 };
 
-use super::{Activation, ClientState, MeniscusState};
-
-const MAX_ACTIVATIONS: usize = 256;
+use super::{ClientState, MeniscusState};
 
 impl CompositorHandler for MeniscusState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -211,6 +209,12 @@ impl XdgShellHandler for MeniscusState {
         let window = Window::new_wayland_window(surface);
         self.configure_new_toplevel(&window);
         self.unmapped.push(window);
+    }
+
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.window_id_for_surface(surface.wl_surface()) {
+            self.link_parent(id);
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -375,23 +379,14 @@ impl XdgActivationHandler for MeniscusState {
         &mut self.xdg_activation_state
     }
 
-    /// Recorded only; milestone 3 uses these to draw wires.
+    /// Wires and focus: see `shell::signal`.
     fn request_activation(
         &mut self,
-        _token: XdgActivationToken,
+        token: XdgActivationToken,
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        let target = self.window_id_for_surface(&surface);
-        tracing::debug!(app_id = ?token_data.app_id, ?target, "activation requested");
-        // Keep only recent requests; milestone 3 turns them into wires.
-        if self.activations.len() >= MAX_ACTIVATIONS {
-            self.activations.remove(0);
-        }
-        self.activations.push(Activation {
-            app_id: token_data.app_id.clone(),
-            target,
-        });
+        self.activation_requested(token, token_data, surface);
     }
 }
 

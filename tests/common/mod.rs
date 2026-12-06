@@ -29,6 +29,10 @@ use wayland_client::{
     },
 };
 use wayland_protocols::xdg::{
+    activation::v1::client::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1},
+        xdg_activation_v1::XdgActivationV1,
+    },
     decoration::zv1::client::{
         zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
         zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
@@ -60,6 +64,8 @@ pub struct State {
     pub configure_sizes: Vec<(i32, i32)>,
     pub output_size: Option<(i32, i32)>,
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
+    /// Activation tokens meniscus handed out, by token object.
+    pub tokens: HashMap<ObjectId, String>,
 }
 
 pub struct Client {
@@ -103,6 +109,38 @@ impl Client {
 
     pub fn roundtrip(&mut self) {
         self.queue.roundtrip(&mut self.state).expect("roundtrip");
+    }
+
+    /// Ask meniscus for an activation token, made by `surface` (or by no
+    /// surface), as an app does before launching another.
+    pub fn activation_token(&mut self, surface: Option<&WlSurface>) -> String {
+        let activation: XdgActivationV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("xdg_activation_v1");
+        let token = activation.get_activation_token(&self.qh, ());
+        if let Some(surface) = surface {
+            token.set_surface(surface);
+        }
+        token.set_app_id("test.opener".into());
+        token.commit();
+        self.roundtrip();
+        self.state
+            .tokens
+            .get(&token.id())
+            .cloned()
+            .expect("no token from meniscus")
+    }
+
+    /// Ask meniscus to bring `surface` forward using a token, as a launched
+    /// app does with the token it was given.
+    pub fn activate(&mut self, token: &str, surface: &WlSurface) {
+        let activation: XdgActivationV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("xdg_activation_v1");
+        activation.activate(token.into(), surface);
+        self.roundtrip();
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -388,3 +426,20 @@ delegate_noop!(State: ignore WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: ignore XdgPositioner);
 delegate_noop!(State: ignore ZxdgDecorationManagerV1);
+
+delegate_noop!(State: ignore XdgActivationV1);
+
+impl Dispatch<XdgActivationTokenV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        token: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token: value } = event {
+            state.tokens.insert(token.id(), value);
+        }
+    }
+}
