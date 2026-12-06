@@ -28,8 +28,9 @@ pub struct SessionPlan {
 
 /// Lock after this long with no input (s), and before sleeping.
 pub const LOCK_AFTER: u32 = 600;
-/// How the screen locks: black, Safyre-style.
-const LOCK: &str = "swaylock -f -c 000000";
+/// How the screen locks: black, Safyre-style, with the password ring always
+/// showing (a plain black lock screen looks like a crash).
+const LOCK: &str = "swaylock -f -c 000000 --indicator-idle-visible -F";
 
 /// Safyre's mako config, if installed.
 pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
@@ -63,6 +64,23 @@ pub fn plan(socket: &str, x_display: Option<u32>, mako_config: bool) -> SessionP
             LOCK,
             "before-sleep",
             LOCK,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    );
+    // Hold logind's power-key lock while the session runs; meniscus answers
+    // the key itself (sleep). Without it logind powers the Mac off on a
+    // touch of the Touch ID key.
+    helpers.push(
+        [
+            "systemd-inhibit",
+            "--what=handle-power-key",
+            "--who=meniscus",
+            "--why=meniscus puts the computer to sleep instead",
+            "--mode=block",
+            "sleep",
+            "infinity",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -182,6 +200,8 @@ mod tests {
         assert_eq!(p.helpers[2][0], "swayidle");
         assert!(p.helpers[2].contains(&"600".to_string()));
         assert!(p.helpers[2].contains(&"before-sleep".to_string()));
+        assert_eq!(p.helpers[3][0], "systemd-inhibit");
+        assert!(p.helpers[3].contains(&"--what=handle-power-key".to_string()));
         assert!(p.export.contains(&"WAYLAND_DISPLAY=wayland-1".to_string()));
         assert!(p.export.contains(&"DISPLAY=:2".to_string()));
         assert!(

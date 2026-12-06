@@ -45,7 +45,12 @@ enum KeyOutcome {
     Ring(u32, Option<char>),
     /// Switch to text console N.
     SwitchVt(i32),
+    /// The power key, while meniscus is the session: sleep.
+    Sleep,
 }
+
+/// XF86PowerOff, the power key (the Touch ID key on a Mac).
+const POWER_KEY: u32 = 0x1008_FF2A;
 
 /// The left mouse button (Linux input event code BTN_LEFT).
 pub const BTN_LEFT: u32 = 0x110;
@@ -129,6 +134,12 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::SwitchVt(vt)));
                 }
+                // The power key sleeps, even locked, but only when meniscus
+                // is the session (it then holds logind's power-key lock).
+                if keysym.modified_sym().raw() == POWER_KEY && me.session.is_some() {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Sleep));
+                }
                 // Locked: every key is the lock screen's, no shortcut works.
                 if me.is_locked() {
                     return FilterResult::Forward;
@@ -161,6 +172,19 @@ impl MeniscusState {
                 if let Some(switch) = self.vt_switch.as_mut() {
                     switch(vt);
                 }
+            }
+            Some(KeyOutcome::Sleep) => {
+                tracing::info!("power key: going to sleep");
+                // Off the main loop: systemctl waits on logind.
+                std::thread::spawn(|| {
+                    if let Err(err) = std::process::Command::new("systemctl")
+                        .arg("suspend")
+                        .stdin(std::process::Stdio::null())
+                        .status()
+                    {
+                        tracing::warn!(%err, "could not sleep");
+                    }
+                });
             }
             None => {}
         }
