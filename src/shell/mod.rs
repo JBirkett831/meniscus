@@ -102,8 +102,6 @@ pub struct MeniscusState {
     pub(crate) drop_cache: HashMap<WindowId, render::CachedDrop>,
     /// Wire elements, reused while a wire doesn't move.
     pub(crate) wire_cache: HashMap<(WindowId, WindowId), render::CachedWire>,
-        ),
-    >,
 
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
