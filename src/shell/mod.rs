@@ -5,6 +5,7 @@ pub mod drops;
 mod handlers;
 pub mod input;
 pub mod launcher;
+pub mod layers;
 pub mod memory;
 pub mod motion;
 pub mod render;
@@ -110,6 +111,9 @@ pub struct MeniscusState {
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
     pub(crate) pending_links: Vec<signal::PendingLink>,
+    pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
+    /// A layer surface (say a notification) that took the keyboard when clicked.
+    pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
     pub launcher: Option<launcher::OpenRing>,
     /// Where to look for installed apps.
@@ -220,6 +224,10 @@ impl MeniscusState {
             input: input::InputState::default(),
             pending_links: Vec::new(),
             launcher: None,
+            layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState::new::<Self>(
+                &dh,
+            ),
+            layer_focus: None,
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
             spawned: Vec::new(),
@@ -361,6 +369,10 @@ impl MeniscusState {
     /// the app should get the input) the app surface and its position.
     pub fn hit(&self, pos: SPoint<f64, Logical>) -> Option<Hit> {
         let p = from_spoint(pos);
+        // Notifications and other layers above the drops come first.
+        if self.layer_surface_under(pos, &layers::ABOVE).is_some() {
+            return None;
+        }
         // The open ring sits above everything.
         if let Some(open) = &self.launcher
             && open.ring.hit(p, open.matches().len(), self.page.size())
@@ -426,9 +438,26 @@ impl MeniscusState {
     pub fn surface_under(
         &self,
         pos: SPoint<f64, Logical>,
-    ) -> Option<(WlSurface, SPoint<f64, Logical>, WindowId)> {
-        let hit = self.hit(pos)?;
-        hit.surface.map(|(s, loc)| (s, loc, hit.id))
+    ) -> Option<(WlSurface, SPoint<f64, Logical>)> {
+        if self.launcher.is_none()
+            && let Some((s, loc, _)) = self.layer_surface_under(pos, &layers::ABOVE)
+        {
+            return Some((s, loc));
+        }
+        if let Some(hit) = self.hit(pos) {
+            return hit.surface;
+        }
+        // Layers under the drops, where there's no drop (or bead, or ring).
+        let p = from_spoint(pos);
+        if self.launcher.is_none()
+            && self.page.bead_at(p).is_none()
+            && self.page.window_at(p).is_none()
+        {
+            return self
+                .layer_surface_under(pos, &layers::BELOW)
+                .map(|(s, loc, _)| (s, loc));
+        }
+        None
     }
 
     /// Ask each app to match its drop's size (never below its minimum).
@@ -515,9 +544,17 @@ impl MeniscusState {
                 toplevel.send_pending_configure();
             }
         }
-        let surface = focused
-            .and_then(|id| self.window(id))
-            .and_then(|w| w.wl_surface().map(|s| s.into_owned()));
+        // A layer surface that took the keyboard keeps it until a drop is
+        // chosen again.
+        let surface = self
+            .layer_focus
+            .clone()
+            .filter(smithay::reexports::wayland_server::Resource::is_alive)
+            .or_else(|| {
+                focused
+                    .and_then(|id| self.window(id))
+                    .and_then(|w| w.wl_surface().map(|s| s.into_owned()))
+            });
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus() != surface
         {
@@ -642,6 +679,15 @@ impl MeniscusState {
         for (_, window) in &self.windows {
             window.output_enter(&self.output, window.bbox());
             window.with_surfaces(|surface, data| {
+                send_surface_state(surface, data, scale, transform);
+                with_fractional_scale(data, |fractional| {
+                    fractional.set_preferred_scale(fractional_scale);
+                });
+            });
+        }
+        for layer in self.layer_surfaces() {
+            self.output.enter(layer.wl_surface());
+            layer.with_surfaces(|surface, data| {
                 send_surface_state(surface, data, scale, transform);
                 with_fractional_scale(data, |fractional| {
                     fractional.set_preferred_scale(fractional_scale);

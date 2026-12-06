@@ -53,6 +53,36 @@ pub(crate) struct CachedDrop {
 pub(crate) type CachedWire = ((crate::model::Curve, u64), Vec<PixelShaderElement>);
 
 impl MeniscusState {
+    /// Layer surfaces on `layers` (topmost layer first), topmost first.
+    fn layer_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        layers: &[smithay::wayland::shell::wlr_layer::Layer],
+        scale: f64,
+    ) -> Vec<MeniscusElement> {
+        let map = smithay::desktop::layer_map_for_output(&self.output);
+        let mut out = Vec::new();
+        for &kind in layers {
+            for layer in map.layers_on(kind).rev() {
+                let Some(geo) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let at = geo.loc.to_f64().to_physical_precise_round(scale);
+                let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                    render_elements_from_surface_tree(
+                        renderer,
+                        layer.wl_surface(),
+                        at,
+                        Scale::from(scale),
+                        1.0,
+                        Kind::Unspecified,
+                    );
+                out.extend(elements.into_iter().map(MeniscusElement::Popup));
+            }
+        }
+        out
+    }
+
     /// An app's own surfaces for a drop that really is `drop` but looks like
     /// `shown` right now: faded by `alpha`, clipped to `shown`, grown with it
     /// about the centre and moved with it (or, in a mini view, shrunk into
@@ -160,6 +190,9 @@ impl MeniscusState {
                 None => elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale))),
             }
         }
+        // Notifications and other layers above the drops (below the ring).
+        let above = self.layer_elements(renderer, &super::layers::ABOVE, scale);
+        elements.extend(above);
         // Closed drops drying away, above the drops still here.
         if let Some(shaders) = &shaders {
             for ghost in &self.ghosts {
@@ -338,6 +371,9 @@ impl MeniscusState {
                 );
             }
         }
+        // Layers under the drops, on the page itself.
+        let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
+        elements.extend(below);
         elements
     }
 
@@ -353,6 +389,11 @@ impl MeniscusState {
         // stack, so a put-away app stops drawing until it comes back.
         for (_, window) in self.windows_bottom_to_top() {
             window.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
+        for layer in self.layer_surfaces() {
+            layer.send_frame(&output, time, Some(Duration::ZERO), |_, _| {
                 Some(output.clone())
             });
         }

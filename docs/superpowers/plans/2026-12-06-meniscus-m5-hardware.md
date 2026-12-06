@@ -23,7 +23,7 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 - **On the hardware the modifier is Super** (spec §8). Nested it stays Alt.
 - **Decided here (the owner can change any of them):**
   - **Monitors:** each monitor has its own page. New windows open on the monitor under the pointer. Dragging a drop (Super+drag) past a page's edge moves it onto the next monitor's page. Drop memory keeps the monitor's name with each spot.
-  - **Notifications:** mako, as now, drawn through layer-shell above the page. Notifications float in their own small drops: mako's surfaces are drawn inside a drop, like apps.
+  - **Notifications:** mako, as now, drawn through layer-shell above the page. They are drawn as they are, not in drops. A 400×100 notification clipped to a drop's oval would lose its text, and mako already has Safyre's black-and-white style. (This changed while working Task 1.)
   - **Lock:** swaylock (installed). swayidle locks after 10 minutes and turns screens off after 15, as niri's config does now.
   - **X11 apps:** `xwayland-satellite` (installed) starts with the session, and `DISPLAY` is set for apps.
   - **Screen sharing:** the wlr screencopy protocol, so `xdg-desktop-portal-wlr` can share a screen in browsers and the calls project.
@@ -40,9 +40,9 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ### Task 1: Layer-shell (notifications)
 
-- [ ] **Step 1:** failing tests (headless): a layer surface (top layer, anchored top-right, 400×100) maps. It gets a configure with its size and is drawn above drops. Its exclusive zone doesn't shrink pages (meniscus has no bars). Keyboard interactivity `on_demand` gets focus when clicked and gives it back when closed.
-- [ ] **Step 2:** implement with Smithay's `wlr_layer`. Layer surfaces are drawn in their own small drop (overlay/top above drops, bottom/background below them).
-- [ ] **Step 3:** live check with mako nested (`notify-send hello`). Gates, commit.
+- [x] **Step 1:** failing tests (headless): a layer surface (top layer, anchored top-right, 400×100) maps. It gets a configure with its size and is drawn above drops. Its exclusive zone doesn't shrink pages (meniscus has no bars). Keyboard interactivity `on_demand` gets focus when clicked and gives it back when closed.
+- [x] **Step 2:** implement with Smithay's `wlr_layer`. Layer surfaces are drawn in their own small drop (overlay/top above drops, bottom/background below them).
+- [x] **Step 3:** live check with mako nested (`notify-send hello`). Gates, commit.
 
 ### Task 2: Session lock, idle
 
@@ -127,4 +127,8 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ## Progress notes
 
-(Filled in while working.)
+- **Task 1 done:**
+  - Layer surfaces map, get their size, and draw and take input above (or below) the drops.
+  - Clicking one that wants the keyboard gives it the keyboard, and clicking a drop takes it back. That second part was a bug the tests found.
+  - Exclusive zones are ignored.
+  - Checked live with fuzzel. mako can't run nested, because Plasma owns the notification service; it gets checked on the hardware.

@@ -46,6 +46,10 @@ use wayland_protocols::xdg::{
         xdg_wm_base::{self, XdgWmBase},
     },
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+};
 
 pub const WIN_W: i32 = 200;
 pub const WIN_H: i32 = 100;
@@ -67,6 +71,8 @@ pub struct State {
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
     /// The states (raw xdg_toplevel state numbers) in each toplevel's latest configure.
     pub last_states: HashMap<ObjectId, Vec<u32>>,
+    /// The size in each layer surface's latest configure.
+    pub layer_sizes: HashMap<ObjectId, (u32, u32)>,
     /// Key events the client got.
     pub keys: usize,
     /// Frame callbacks that have fired.
@@ -164,6 +170,30 @@ impl Client {
             }
         }
         false
+    }
+
+    /// A layer surface (like a notification) of `w` x `h`, anchored to the
+    /// top-right corner, shown with a buffer. Returns its wl_surface.
+    pub fn layer_surface(&mut self, w: u32, h: u32, layer: Layer, exclusive: i32) -> WlSurface {
+        let shell: ZwlrLayerShellV1 = self
+            .globals
+            .bind(&self.qh, 1..=4, ())
+            .expect("zwlr_layer_shell_v1");
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let layer_surface =
+            shell.get_layer_surface(&surface, None, layer, "test".into(), &self.qh, ());
+        layer_surface.set_size(w, h);
+        layer_surface.set_anchor(Anchor::Top | Anchor::Right);
+        layer_surface.set_exclusive_zone(exclusive);
+        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        surface.commit();
+        self.roundtrip();
+        assert!(
+            self.state.layer_sizes.contains_key(&layer_surface.id()),
+            "no layer configure"
+        );
+        self.attach_buffer(&surface, w as i32, h as i32);
+        surface
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -508,6 +538,29 @@ impl Dispatch<WlCallback, ()> for State {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.frames_done.insert(callback.id());
+        }
+    }
+}
+
+delegate_noop!(State: ignore ZwlrLayerShellV1);
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            layer.ack_configure(serial);
+            state.layer_sizes.insert(layer.id(), (width, height));
         }
     }
 }

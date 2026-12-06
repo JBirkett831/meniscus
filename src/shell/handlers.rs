@@ -77,7 +77,9 @@ impl CompositorHandler for MeniscusState {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            self.commit_toplevel(&root);
+            if !self.commit_layer(&root) {
+                self.commit_toplevel(&root);
+            }
         }
 
         self.popups.commit(surface);

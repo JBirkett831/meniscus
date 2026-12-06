@@ -158,6 +158,9 @@ impl MeniscusState {
             }
             Action::ToggleRing => self.toggle_ring(),
             Action::Focus(dir) => {
+                if self.layer_focus.take().is_some() {
+                    self.sync_focus();
+                }
                 if let Some(next) = self.page.focused().and_then(|f| self.page.nearest(f, dir)) {
                     self.page.focus(next);
                     self.sync_focus();
@@ -203,7 +206,7 @@ impl MeniscusState {
             return;
         };
         let pos = self.input.pointer;
-        let under = self.surface_under(pos).map(|(s, loc, _)| (s, loc));
+        let under = self.surface_under(pos);
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(
             self,
@@ -309,8 +312,16 @@ impl MeniscusState {
                 self.input.focus_only.insert(button);
                 return;
             }
-            if let Some(hit) = self.hit(self.input.pointer) {
+            // A click on a notification (or other layer above the drops).
+            if let Some((_, _, layer)) =
+                self.layer_surface_under(self.input.pointer, &super::layers::ABOVE)
+            {
+                self.click_layer(&layer);
+            } else if let Some(hit) = self.hit(self.input.pointer) {
                 let id = hit.id;
+                if self.layer_focus.take().is_some() {
+                    self.sync_focus();
+                }
                 if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
                     self.page.focus(id);
                     self.sync_focus();
