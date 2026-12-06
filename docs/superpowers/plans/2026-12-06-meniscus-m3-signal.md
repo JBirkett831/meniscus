@@ -187,20 +187,24 @@ tests/protocol.rs        # activation and parent wires, beads, launcher, memory
 
 ### Task 10: Acceptance (owner, live in Plasma)
 
-- [ ] Run `cargo run --release -- kitty`, with Claude watching the log.
-- [ ] Open Firefox from kitty (`firefox &`, or by clicking a link in kitty), and a wire links them. If it doesn't, the log shows whether a token was passed. A missing token is the risk the spec expected; manual wires cover it.
-- [ ] Draw a wire by hand between two drops, then cut it with Alt+click.
-- [ ] Alt+M puts a drop away as a bead on its wire. Clicking the bead brings it back. Put away a drop with no wire, and its bead goes to the bottom-right corner.
-- [ ] Alt+Space (or a click in the bottom-left corner) opens the half-ring. Scroll it, type to filter, and launch an app.
-- [ ] Move and resize a drop, quit with Alt+Shift+E, start again, and the app comes back where it was.
-- [ ] Alt+arrows move focus between drops.
-- [ ] The owner judges the look of wires, beads and the ring.
+- [x] Run `cargo run --release -- kitty`, with Claude watching the log.
+- [x] Open Firefox from kitty (`firefox &`, or by clicking a link in kitty), and a wire links them. If it doesn't, the log shows whether a token was passed. A missing token is the risk the spec expected; manual wires cover it.
+- [x] Draw a wire by hand between two drops, then cut it with Alt+click.
+- [x] Alt+M puts a drop away as a bead on its wire. Clicking the bead brings it back. Put away a drop with no wire, and its bead goes to the bottom-right corner.
+- [x] Alt+Space (or a click in the bottom-left corner) opens the half-ring. Scroll it, type to filter, and launch an app.
+- [x] Move and resize a drop, quit with Alt+Shift+E, start again, and the app comes back where it was.
+- [x] Alt+arrows move focus between drops.
+- [x] The owner judges the look of wires, beads and the ring.
 
 ---
 
 ## Progress notes
 
-2026-12-06, Tasks 1–9 done, all pushed. Task 10 (the owner's live run) is next.
+2026-12-06: Tasks 1–10 done. **M3 accepted by the owner** ("it looks good"). Their first live
+run found two problems, fixed in 2271e7b: the half-ring had nothing showing in its corner
+while closed (a small half-ring now rests there), and the faded app edge looked like
+water but took clicks as the app, so wire drags from it went to the app (it now counts
+as water).
 
 - **Changed from the plan, ring layout:** names at fixed angles along an arc would
   pile up near the top of the arc, so the ring is a list (one row per app) bent
