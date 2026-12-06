@@ -51,6 +51,9 @@ pub const BTN_LEFT: u32 = 0x110;
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
     pub pointer: Point<f64, Logical>,
+    /// Where the input device last put the pointer (it differs from
+    /// `pointer` while an app locks or confines it).
+    pub raw_pointer: Point<f64, Logical>,
     /// A window being moved with Mod+drag.
     drag: Option<WindowId>,
     /// A wire being drawn by hand, from this window to the pointer.
@@ -188,6 +191,34 @@ impl MeniscusState {
         self.user_active();
         let page = self.page.size();
         let pos: Point<f64, Logical> = (pos.x.clamp(0.0, page.w), pos.y.clamp(0.0, page.h)).into();
+        // How far the device moved, whatever the pointer may do.
+        let moved = pos - self.input.raw_pointer;
+        self.input.raw_pointer = pos;
+        if self.input.drag.is_none() && self.input.wiring.is_none() {
+            // Apps that asked for raw motion (Blender, games) get it.
+            if let Some(pointer) = self.seat.get_pointer() {
+                let focus = self.surface_under(self.input.pointer);
+                pointer.relative_motion(
+                    self,
+                    focus,
+                    &smithay::input::pointer::RelativeMotionEvent {
+                        delta: moved,
+                        delta_unaccel: moved,
+                        utime: time as u64 * 1000,
+                    },
+                );
+                pointer.frame(self);
+            }
+            // An app that locked the pointer keeps it where it is.
+            if self.pointer_locked() {
+                return;
+            }
+        }
+        let pos = if self.input.drag.is_none() && self.input.wiring.is_none() {
+            self.confine(pos)
+        } else {
+            pos
+        };
         let delta = pos - self.input.pointer;
         self.input.pointer = pos;
 
@@ -219,6 +250,10 @@ impl MeniscusState {
         };
         let pos = self.input.pointer;
         let under = self.surface_under(pos);
+        // An app's pointer lock or confinement starts when the pointer is over it.
+        if let Some((surface, _)) = &under {
+            self.activate_constraint(surface);
+        }
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(
             self,

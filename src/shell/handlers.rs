@@ -340,8 +340,12 @@ impl SeatHandler for MeniscusState {
         set_primary_focus(&self.dh, seat, client);
     }
 
-    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {
-        // Nested: the host desktop draws the pointer.
+    /// Kept to draw on the hardware (nested, the host draws the pointer).
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor = image;
+        if self.draw_cursor {
+            self.needs_redraw = true;
+        }
     }
 }
 

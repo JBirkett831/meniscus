@@ -48,6 +48,8 @@ pub struct Snapshot {
     pub appearing: Vec<(WindowId, u64)>,
     pub animating: bool,
     pub locked: bool,
+    /// Where the pointer is on the page.
+    pub pointer: (f64, f64),
 }
 
 enum Command {
@@ -258,6 +260,10 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 },
                 animating: state.is_animating(),
                 locked: state.is_locked(),
+                pointer: {
+                    let p = state.pointer_location();
+                    (p.x, p.y)
+                },
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),

@@ -466,6 +466,8 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         true,
     )?;
     state.set_output_mode((w, h), scale);
+    // For checking how the hardware backend draws the pointer.
+    state.draw_cursor = std::env::var_os("MENISCUS_DRAW_CURSOR").is_some();
     state.advertise_dmabuf(&display, &renderer.borrow());
     let importer = renderer.clone();
     state.dmabuf_importer = Some(Box::new(move |dmabuf| {

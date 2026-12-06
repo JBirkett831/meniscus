@@ -1,6 +1,7 @@
 //! The Wayland side of meniscus: protocol state, windows, and the bridge
 //! between Smithay and the page model.
 
+pub mod cursor;
 pub mod drops;
 mod handlers;
 pub mod input;
@@ -120,6 +121,14 @@ pub struct MeniscusState {
     pub(crate) inhibitors: lock::Inhibitors,
     /// The black behind the lock screen (one id, so it isn't redrawn needlessly).
     pub(crate) lock_black: smithay::backend::renderer::element::Id,
+    /// What the pointer should look like, and whether meniscus draws it
+    /// (on the hardware; nested, the host draws its own).
+    pub cursor: smithay::input::pointer::CursorImageStatus,
+    pub draw_cursor: bool,
+    pub(crate) cursors: cursor::Cursors,
+    pub pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
+    pub relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
+    pub cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
     /// A layer surface (say a notification) that took the keyboard when clicked.
     pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
@@ -250,6 +259,16 @@ impl MeniscusState {
             ),
             inhibitors: lock::Inhibitors::new(),
             lock_black: smithay::backend::renderer::element::Id::new(),
+            cursor: smithay::input::pointer::CursorImageStatus::default_named(),
+            draw_cursor: false,
+            cursors: cursor::Cursors::default(),
+            pointer_constraints_state:
+                smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh),
+            relative_pointer_state:
+                smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh),
+            cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(
+                &dh,
+            ),
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
             spawned: Vec::new(),

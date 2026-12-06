@@ -175,7 +175,8 @@ impl MeniscusState {
         };
         let page = self.page.size();
         let now = self.motion_now();
-        let mut elements = Vec::new();
+        // The pointer (when meniscus draws it) is above everything, locked or not.
+        let mut elements = self.cursor_elements(renderer, scale);
         // Locked: the lock screen over black, and nothing else at all.
         if self.is_locked() {
             if let Some(lock) = self.lock_surface() {

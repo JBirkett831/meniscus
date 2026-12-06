@@ -209,3 +209,37 @@ fn a_video_playing_keeps_the_screen_awake() {
     client.roundtrip();
     assert_eq!(client.state.idled, 1, "idle again once the video stops");
 }
+
+// ---- Pointer lock (Blender, games) ----
+
+#[test]
+fn an_app_can_lock_the_pointer_and_still_get_raw_motion() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let app = client.mapped_toplevel();
+    let c = eventually(&meniscus, |s| s.page.drop(A).is_some())
+        .page
+        .drop(A)
+        .unwrap()
+        .centre;
+    meniscus.pointer_motion(c.x, c.y);
+    client.roundtrip();
+    client.lock_pointer(&app.surface);
+    meniscus.pointer_motion(c.x + 1.0, c.y); // the lock takes hold over the app
+    client.roundtrip();
+    assert!(client.state.pointer_locked, "the lock is on");
+
+    let here = meniscus.snapshot().pointer;
+    client.state.motions.clear();
+    client.state.relative.clear();
+    meniscus.pointer_motion(c.x + 41.0, c.y + 10.0);
+    client.roundtrip();
+    assert_eq!(meniscus.snapshot().pointer, here, "the pointer stays put");
+    assert!(client.state.motions.is_empty(), "no ordinary motion");
+    assert_eq!(
+        client.state.relative,
+        vec![(40.0, 10.0)],
+        "but raw motion arrives"
+    );
+}

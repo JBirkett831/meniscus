@@ -43,6 +43,14 @@ use wayland_protocols::ext::{
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
+use wayland_protocols::wp::pointer_constraints::zv1::client::{
+    zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
+    zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
+};
 use wayland_protocols::xdg::{
     activation::v1::client::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -95,6 +103,13 @@ pub struct State {
     /// Idle notifications: (idled, resumed) counts.
     pub idled: usize,
     pub resumed: usize,
+    /// The client's pointer, once the seat offers one.
+    pub pointer: Option<WlPointer>,
+    /// Pointer motion events (surface-local positions) and relative motions.
+    pub motions: Vec<(f64, f64)>,
+    pub relative: Vec<(f64, f64)>,
+    /// Whether a pointer lock is on.
+    pub pointer_locked: bool,
     /// Key events the client got.
     pub keys: usize,
     /// Frame callbacks that have fired.
@@ -260,6 +275,27 @@ impl Client {
         let i = manager.create_inhibitor(surface, &self.qh, ());
         self.roundtrip();
         i
+    }
+
+    /// Lock the pointer over `surface` (as Blender does when dragging a
+    /// value) and listen for raw motion.
+    pub fn lock_pointer(&mut self, surface: &WlSurface) {
+        let pointer = self
+            .state
+            .pointer
+            .clone()
+            .expect("no pointer: bind the seat first");
+        let constraints: ZwpPointerConstraintsV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("zwp_pointer_constraints_v1");
+        let relative: ZwpRelativePointerManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("zwp_relative_pointer_manager_v1");
+        relative.get_relative_pointer(&pointer, &self.qh, ());
+        constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &self.qh, ());
+        self.roundtrip();
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -468,7 +504,7 @@ impl Dispatch<XdgPopup, ()> for State {
 
 impl Dispatch<WlSeat, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         seat: &WlSeat,
         event: wl_seat::Event,
         _: &(),
@@ -483,7 +519,7 @@ impl Dispatch<WlSeat, ()> for State {
                 seat.get_keyboard(qh, ());
             }
             if caps.contains(wl_seat::Capability::Pointer) {
-                seat.get_pointer(qh, ());
+                state.pointer = Some(seat.get_pointer(qh, ()));
             }
         }
     }
@@ -517,6 +553,11 @@ impl Dispatch<WlPointer, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => state.motions.push((surface_x, surface_y)),
             wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface.id()),
             wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
             wl_pointer::Event::Axis { .. } => state.axis_events += 1,
@@ -687,6 +728,41 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
             ext_idle_notification_v1::Event::Idled => state.idled += 1,
             ext_idle_notification_v1::Event::Resumed => state.resumed += 1,
             _ => {}
+        }
+    }
+}
+
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
+
+impl Dispatch<ZwpLockedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_locked_pointer_v1::Event::Locked => state.pointer_locked = true,
+            zwp_locked_pointer_v1::Event::Unlocked => state.pointer_locked = false,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            state.relative.push((dx, dy));
         }
     }
 }
