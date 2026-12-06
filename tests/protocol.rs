@@ -150,10 +150,10 @@ fn clicking_a_lower_window_focuses_it_and_its_keyboard() {
     let _b = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 2);
     let ids = snap.page.windows_bottom_to_top();
-    let a_origin = origin(&snap, ids[0]);
+    let a_drop = snap.page.drop(ids[0]).unwrap();
 
-    // Just inside a's top-left corner, where b (offset by 32 px) doesn't reach.
-    meniscus.pointer_motion(a_origin.x + 5.0, a_origin.y + 5.0);
+    // Just inside a's left edge, where b (offset by 32 px) doesn't reach.
+    meniscus.pointer_motion(a_drop.content_origin().x + 5.0, a_drop.centre.y);
     meniscus.pointer_button(BTN_LEFT, true);
     meniscus.pointer_button(BTN_LEFT, false);
     let snap = eventually(&meniscus, |s| s.page.focused() == Some(ids[0]));
@@ -191,15 +191,16 @@ fn alt_drag_moves_a_window_and_the_app_never_sees_the_click() {
     let snap = eventually(&meniscus, |s| s.page.focused().is_some());
     let id = snap.page.focused().unwrap();
     let start = origin(&snap, id);
+    let c = snap.page.drop(id).unwrap().centre;
 
-    meniscus.pointer_motion(start.x + 10.0, start.y + 10.0);
+    meniscus.pointer_motion(c.x, c.y);
     meniscus.key(KEY_LEFTALT, true);
     meniscus.pointer_button(BTN_LEFT, true);
-    meniscus.pointer_motion(start.x + 60.0, start.y + 30.0);
+    meniscus.pointer_motion(c.x + 50.0, c.y + 20.0);
     // Another button during the move must neither end it nor reach the app.
     meniscus.pointer_button(BTN_RIGHT, true);
     meniscus.pointer_button(BTN_RIGHT, false);
-    meniscus.pointer_motion(start.x + 110.0, start.y + 60.0);
+    meniscus.pointer_motion(c.x + 100.0, c.y + 50.0);
     meniscus.pointer_button(BTN_LEFT, false);
     meniscus.key(KEY_LEFTALT, false);
 
@@ -251,10 +252,10 @@ fn a_click_goes_to_a_window_that_appeared_under_a_still_pointer() {
     let _seat = client.bind_seat();
     let a = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 1);
-    let a_origin = origin(&snap, snap.page.focused().unwrap());
+    let a_centre = snap.page.drop(snap.page.focused().unwrap()).unwrap().centre;
 
     // Rest the pointer where the second window will appear (it cascades by 32 px).
-    meniscus.pointer_motion(a_origin.x + 50.0, a_origin.y + 50.0);
+    meniscus.pointer_motion(a_centre.x + 32.0, a_centre.y + 32.0);
     client.roundtrip();
     assert_eq!(client.state.pointer_focus, Some(a.surface.id()));
 
@@ -288,9 +289,10 @@ fn losing_focus_lets_go_of_alt() {
     meniscus.key(KEY_LEFTALT, true);
     meniscus.focus_lost();
     // Back in meniscus, a plain click must be a click, not a move.
-    meniscus.pointer_motion(start.x + 10.0, start.y + 10.0);
+    let c = snap.page.drop(id).unwrap().centre;
+    meniscus.pointer_motion(c.x, c.y);
     meniscus.pointer_button(BTN_LEFT, true);
-    meniscus.pointer_motion(start.x + 60.0, start.y + 60.0);
+    meniscus.pointer_motion(c.x + 50.0, c.y + 50.0);
     meniscus.pointer_button(BTN_LEFT, false);
     let snap = meniscus.snapshot();
     assert_eq!(origin(&snap, id), start, "the window must not move");
@@ -303,7 +305,7 @@ fn losing_focus_lets_go_of_alt() {
 /// A point on the water just below the content of a drop.
 fn below_content(snap: &meniscus::backend::none::Snapshot, id: WindowId) -> Point {
     let d = snap.page.drop(id).unwrap();
-    Point::new(d.centre.x, d.centre.y + d.content.h / 2.0 + 8.0)
+    Point::new(d.centre.x, d.centre.y + d.content.h / 2.0 + d.ring() / 2.0)
 }
 
 #[test]

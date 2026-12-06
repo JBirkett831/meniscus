@@ -351,7 +351,7 @@ mod tests {
             Some((WindowId(1), Region::Content))
         );
         assert_eq!(
-            page.region_at(Point::new(500.0, 460.0)),
+            page.region_at(Point::new(500.0, 453.0)),
             Some((WindowId(1), Region::Water))
         );
         let half = page.drop(WindowId(1)).unwrap().outline_half(PAGE);

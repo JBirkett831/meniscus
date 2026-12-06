@@ -1,19 +1,24 @@
-// Over the app: the specular highlight on the water, top left of the top
-// band. Never covers the app's own rectangle.
+// Over the app: the specular highlight where the water's surface catches the
+// light, top left of the ring, plus a faint sheen that runs onto the app's
+// edge so app and water read as one drop.
 
 void main() {
     vec2 p = pos();
-    float d = drop_distance(p);
-    float inside = clamp(0.5 - d / px, 0.0, 1.0);
+    float inside = clamp(0.5 - drop_distance(p) / px, 0.0, 1.0);
 
-    // In the top band, left of the middle, hugging the rim.
-    float band_top = max(outline.y - content.y, 1.0);
-    vec2 spot = vec2(-0.34 * outline.x, -(content.y + band_top * 0.48));
-    vec2 radius = vec2(max(outline.x * 0.30, 3.0), max(band_top * 0.30, 1.5));
-    float k = length((p - spot) / radius);
-    // A bright core with a soft falloff.
-    float glow = 0.55 * (1.0 - smoothstep(0.0, 1.0, k)) + 0.45 * (1.0 - smoothstep(0.0, 0.35, k));
+    // On the ring, up and to the left, hugging the rim.
+    float band = max(min(outline.x - content.x, outline.y - content.y), 1.0);
+    vec2 dir = normalize(p / outline + vec2(1e-5));
+    float toward = clamp(dot(dir, normalize(vec2(-0.55, -0.85))), 0.0, 1.0);
+    float along = pow(toward, 6.0);
+    float d = -drop_distance(p);
+    float across = exp(-pow((d - band * 0.45) / max(band * 0.28, px), 2.0));
+    float glow = 0.75 * along * across * (1.0 - in_content(p));
 
-    float a = clamp(glow, 0.0, 1.0) * inside * (1.0 - in_content(p));
+    // A faint sheen just inside the app's edge, on the same side.
+    float a_in = -app_distance(p);
+    float sheen = 0.10 * pow(toward, 4.0) * exp(-max(a_in, 0.0) / max(band * 0.8, px)) * in_content(p);
+
+    float a = clamp(glow + sheen, 0.0, 1.0) * inside;
     gl_FragColor = finish(vec4(a, a, a, a));
 }

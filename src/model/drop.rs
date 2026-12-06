@@ -1,14 +1,18 @@
 //! The shape of a drop.
 //!
-//! A drop's outline is a superellipse, `|x/a|^n + |y/b|^n = 1`, centred on the
-//! drop. With `n = 2` it is an ellipse (a circle for a square app); as `n`
-//! grows it becomes a soft-edged rectangle. The app's content rectangle touches
-//! the outline at its four corners, so the app is never cut off:
-//! `a = w · 2^(1/n)`, `b = h · 2^(1/n)` for content half-size `w × h`.
+//! A drop is a superellipse, `|x/a|^n + |y/b|^n = 1`, centred on the drop.
+//! With `n = 2` it is an ellipse (a circle for a square app); as `n` grows it
+//! becomes a soft-edged rectangle.
+//!
+//! The app fills the drop: it is clipped to the inner superellipse with the
+//! same half-size as its content rectangle, so the rectangle's corners are
+//! cut off and never seen. Around that is a thin ring of water (the part you
+//! scroll on to resize); the outline is the inner shape grown by the ring.
 //!
 //! A drop's size is one number on a scale from a tiny droplet to a puddle that
 //! nearly fills the page. The exponent stays at 2 (oval) for most of the scale
-//! and rises to `PUDDLE_EXPONENT` near the top, so big drops spread out.
+//! and rises to `PUDDLE_EXPONENT` near the top, so big drops spread out and
+//! show almost all of the app.
 
 use super::shape::{Point, Size};
 
@@ -22,13 +26,19 @@ pub const SPREAD_START: f64 = 0.6;
 pub const DROPLET_ACROSS: f64 = 32.0;
 /// Space left between a puddle and the page edge.
 pub const PUDDLE_MARGIN: f64 = 24.0;
+/// The water ring's width, as a share of the content's shorter half-side...
+pub const RING_SHARE: f64 = 0.12;
+/// ...but never thinner than this...
+pub const MIN_RING: f64 = 2.0;
+/// ...or wider than this, in logical px.
+pub const MAX_RING: f64 = 22.0;
 
 /// Which part of a drop a point is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
-    /// The app itself.
+    /// The app itself (inside the inner superellipse).
     Content,
-    /// The water band between the app and the rim.
+    /// The water ring between the app and the rim.
     Water,
     Outside,
 }
@@ -36,13 +46,18 @@ pub enum Region {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Drop {
     pub centre: Point,
-    /// Size of the app's content rectangle.
+    /// Size of the app's content rectangle. Its corners are clipped away.
     pub content: Size,
 }
 
-/// How much bigger the outline is than the content, for exponent `n`.
-fn spread(n: f64) -> f64 {
-    2f64.powf(1.0 / n)
+/// Width of the water ring for a content rectangle of this size.
+pub fn ring_width(content: Size) -> f64 {
+    (content.w.min(content.h) / 2.0 * RING_SHARE).clamp(MIN_RING, MAX_RING)
+}
+
+/// `|x/a|^n + |y/b|^n` for a point relative to the centre.
+fn superellipse(dx: f64, dy: f64, half: Size, n: f64) -> f64 {
+    (dx.abs() / half.w).powf(n) + (dy.abs() / half.h).powf(n)
 }
 
 impl Drop {
@@ -52,8 +67,9 @@ impl Drop {
 
     /// Content size of the smallest drop with this aspect ratio.
     pub fn droplet_content(aspect: f64) -> Size {
-        // A droplet is an oval whose longer side is DROPLET_ACROSS.
-        let long = DROPLET_ACROSS / spread(OVAL_EXPONENT);
+        // A droplet's longer side is DROPLET_ACROSS, including its ring
+        // (which is MIN_RING at this size).
+        let long = DROPLET_ACROSS - 2.0 * MIN_RING;
         if aspect >= 1.0 {
             Size::new(long, long / aspect)
         } else {
@@ -63,11 +79,18 @@ impl Drop {
 
     /// Content size of the largest drop with this aspect ratio on `page`.
     pub fn puddle_content(aspect: f64, page: Size) -> Size {
-        let s = spread(PUDDLE_EXPONENT);
-        let max_w = (page.w - 2.0 * PUDDLE_MARGIN).max(1.0) / s;
-        let max_h = (page.h - 2.0 * PUDDLE_MARGIN).max(1.0) / s;
-        let w = max_w.min(max_h * aspect);
-        Size::new(w, w / aspect)
+        let fit = |ring: f64| {
+            let max_w = (page.w - 2.0 * (PUDDLE_MARGIN + ring)).max(1.0);
+            let max_h = (page.h - 2.0 * (PUDDLE_MARGIN + ring)).max(1.0);
+            let w = max_w.min(max_h * aspect);
+            Size::new(w, w / aspect)
+        };
+        // The ring depends on the size; settle it (it is capped, so this is quick).
+        let mut size = fit(MAX_RING);
+        for _ in 0..4 {
+            size = fit(ring_width(size));
+        }
+        size
     }
 
     /// Width / height of the content.
@@ -97,10 +120,20 @@ impl Drop {
         OVAL_EXPONENT + (PUDDLE_EXPONENT - OVAL_EXPONENT) * smooth
     }
 
-    /// Half-width and half-height of the outline.
-    pub fn outline_half(&self, page: Size) -> Size {
-        let s = spread(self.exponent(page));
-        Size::new(self.content.w / 2.0 * s, self.content.h / 2.0 * s)
+    /// Half-width and half-height of the part of the app that shows.
+    pub fn inner_half(&self) -> Size {
+        Size::new(self.content.w / 2.0, self.content.h / 2.0)
+    }
+
+    /// Width of this drop's water ring.
+    pub fn ring(&self) -> f64 {
+        ring_width(self.content)
+    }
+
+    /// Half-width and half-height of the outline (app plus water ring).
+    pub fn outline_half(&self, _page: Size) -> Size {
+        let ring = self.ring();
+        Size::new(self.content.w / 2.0 + ring, self.content.h / 2.0 + ring)
     }
 
     /// The content rectangle's top-left corner.
@@ -112,14 +145,12 @@ impl Drop {
     }
 
     pub fn region(&self, p: Point, page: Size) -> Region {
-        let dx = (p.x - self.centre.x).abs();
-        let dy = (p.y - self.centre.y).abs();
-        if dx <= self.content.w / 2.0 && dy <= self.content.h / 2.0 {
-            return Region::Content;
-        }
+        let dx = p.x - self.centre.x;
+        let dy = p.y - self.centre.y;
         let n = self.exponent(page);
-        let half = self.outline_half(page);
-        if (dx / half.w).powf(n) + (dy / half.h).powf(n) <= 1.0 {
+        if superellipse(dx, dy, self.inner_half(), n) <= 1.0 {
+            Region::Content
+        } else if superellipse(dx, dy, self.outline_half(page), n) <= 1.0 {
             Region::Water
         } else {
             Region::Outside
@@ -169,9 +200,10 @@ mod tests {
         let d = drop(400.0, 300.0);
         assert!(d.scale_position(PAGE) < SPREAD_START);
         assert_eq!(d.exponent(PAGE), OVAL_EXPONENT);
+        assert!(close(d.ring(), 150.0 * RING_SHARE));
         let half = d.outline_half(PAGE);
-        assert!(close(half.w, 200.0 * 2f64.sqrt()));
-        assert!(close(half.h, 150.0 * 2f64.sqrt()));
+        assert!(close(half.w, 200.0 + d.ring()));
+        assert!(close(half.h, 150.0 + d.ring()));
     }
 
     #[test]
@@ -181,17 +213,36 @@ mod tests {
     }
 
     #[test]
-    fn content_corners_lie_on_the_outline() {
-        for d in [
-            drop(400.0, 300.0),
-            drop(50.0, 80.0),
-            Drop::new(Point::new(0.0, 0.0), Drop::puddle_content(1.5, PAGE)),
+    fn the_app_fills_the_drop_and_its_corners_are_cut_off() {
+        let d = drop(400.0, 300.0);
+        let c = d.centre;
+        // The middle of each edge of the app's rectangle shows...
+        assert_eq!(
+            d.region(Point::new(c.x + 199.0, c.y), PAGE),
+            Region::Content
+        );
+        assert_eq!(
+            d.region(Point::new(c.x, c.y - 149.0), PAGE),
+            Region::Content
+        );
+        // ...its corners don't: they are water or the page.
+        let corner = Point::new(c.x + 199.0, c.y + 149.0);
+        assert_ne!(d.region(corner, PAGE), Region::Content);
+        // A puddle shows nearly all of the app, corners included.
+        let p = Drop::new(c, Drop::puddle_content(1.6, PAGE));
+        let near_corner = Point::new(c.x + p.content.w / 2.0 * 0.9, c.y + p.content.h / 2.0 * 0.9);
+        assert_eq!(p.region(near_corner, PAGE), Region::Content);
+    }
+
+    #[test]
+    fn the_ring_stays_thin() {
+        for size in [
+            Size::new(28.0, 14.0),
+            Size::new(400.0, 300.0),
+            Size::new(1800.0, 1000.0),
         ] {
-            let n = d.exponent(PAGE);
-            let half = d.outline_half(PAGE);
-            let (w, h) = (d.content.w / 2.0, d.content.h / 2.0);
-            let v = (w / half.w).powf(n) + (h / half.h).powf(n);
-            assert!((v - 1.0).abs() < EPS, "corner value {v} for n = {n}");
+            let r = ring_width(size);
+            assert!((MIN_RING..=MAX_RING).contains(&r), "ring {r}");
         }
     }
 
@@ -243,17 +294,17 @@ mod tests {
 
     #[test]
     fn regions() {
-        let d = drop(400.0, 300.0);
+        let d = drop(400.0, 300.0); // ring 18
         let c = d.centre;
         assert_eq!(d.region(c, PAGE), Region::Content);
+        // Straight right: app up to 200, water up to 218.
         assert_eq!(
-            d.region(Point::new(c.x + 199.0, c.y + 149.0), PAGE),
+            d.region(Point::new(c.x + 195.0, c.y), PAGE),
             Region::Content
         );
-        // Straight right of the content, still inside the outline (a = 282.8).
-        assert_eq!(d.region(Point::new(c.x + 250.0, c.y), PAGE), Region::Water);
+        assert_eq!(d.region(Point::new(c.x + 210.0, c.y), PAGE), Region::Water);
         assert_eq!(
-            d.region(Point::new(c.x + 290.0, c.y), PAGE),
+            d.region(Point::new(c.x + 220.0, c.y), PAGE),
             Region::Outside
         );
         // The empty corner of the bounding box is outside the oval.

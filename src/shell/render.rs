@@ -8,16 +8,19 @@ use smithay::{
     backend::renderer::{
         Color32F,
         element::{
-            AsRenderElements, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
+            Kind,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            utils::RescaleRenderElement,
         },
         gles::{GlesRenderer, element::PixelShaderElement},
     },
+    desktop::PopupManager,
     utils::Scale,
 };
 
 use super::{
     MeniscusState,
-    drops::{DropShaders, MeniscusElement},
+    drops::{ClippedSurface, DropShaders, MeniscusElement},
 };
 use crate::model::{Drop, Size};
 
@@ -85,16 +88,47 @@ impl MeniscusState {
                 }
             });
 
+            let mini = self.mini_scale(id);
+            let location = loc.to_f64().to_physical_precise_round(scale);
+            let surface = window.toplevel().map(|t| t.wl_surface().clone());
+
+            // Menus first (topmost): never clipped, and left out of a mini
+            // view, where they can't be used anyway.
+            if let (Some(surface), None) = (&surface, mini) {
+                for (popup, offset) in PopupManager::popups_for_surface(surface) {
+                    let offset = (window.geometry().loc + offset - popup.geometry().loc)
+                        .to_physical_precise_round(scale);
+                    let popups: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                        render_elements_from_surface_tree(
+                            renderer,
+                            popup.wl_surface(),
+                            location + offset,
+                            Scale::from(scale),
+                            1.0,
+                            Kind::Unspecified,
+                        );
+                    elements.extend(popups.into_iter().map(MeniscusElement::Popup));
+                }
+            }
             if let Some((_, over)) = &cached {
                 elements.push(MeniscusElement::Shader(over.clone()));
             }
-            let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window.render_elements(
-                renderer,
-                loc.to_f64().to_physical_precise_round(scale),
-                Scale::from(scale),
-                1.0,
-            );
-            match self.mini_scale(id) {
+            let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = match &surface {
+                Some(surface) => render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    location,
+                    Scale::from(scale),
+                    1.0,
+                    Kind::Unspecified,
+                ),
+                None => Vec::new(),
+            };
+            let app = app.into_iter().map(|e| match &shaders {
+                Some(shaders) => shaders.clip(e, &drop, page, scale),
+                None => ClippedSurface::new(e, None, &drop, page, scale),
+            });
+            match mini {
                 Some(mini) => {
                     // Live mini view: the app keeps its minimum size and is
                     // drawn shrunk into the drop, around the content's corner.
@@ -102,11 +136,11 @@ impl MeniscusState {
                     let origin =
                         smithay::utils::Point::<f64, smithay::utils::Logical>::from((o.x, o.y))
                             .to_physical_precise_round(scale);
-                    elements.extend(app.into_iter().map(|e| {
+                    elements.extend(app.map(|e| {
                         MeniscusElement::Scaled(RescaleRenderElement::from_element(e, origin, mini))
                     }));
                 }
-                None => elements.extend(app.into_iter().map(MeniscusElement::Surface)),
+                None => elements.extend(app.map(MeniscusElement::Surface)),
             }
             if let Some((under, _)) = cached {
                 elements.push(MeniscusElement::Shader(under));

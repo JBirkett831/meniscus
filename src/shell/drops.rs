@@ -3,18 +3,22 @@
 //! The geometry comes from `model::drop`; the shaders in `shaders/` draw the
 //! same superellipse, so what you see matches what the pointer hits.
 
+use cgmath::{Matrix3, SquareMatrix, Vector2};
 use smithay::{
     backend::renderer::{
+        Texture,
         element::{
-            Kind, solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
+            Element, Id, Kind, RenderElement, UnderlyingStorage,
+            surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
             utils::RescaleRenderElement,
         },
         gles::{
-            GlesError, GlesPixelProgram, GlesRenderer, Uniform, UniformName, UniformType,
-            element::PixelShaderElement,
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform,
+            UniformName, UniformType, UniformValue, element::PixelShaderElement,
         },
+        utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
-    utils::{Logical, Rectangle},
+    utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform},
 };
 
 use crate::model::{Size, drop::Drop};
@@ -27,9 +31,12 @@ const SHADOW_MARGIN: f64 = SHADOW_OFFSET + SHADOW_BLUR;
 smithay::backend::renderer::element::render_elements! {
     /// Everything meniscus draws.
     pub MeniscusElement<=GlesRenderer>;
-    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
-    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
-    Solid=SolidColorRenderElement,
+    /// A menu or other popup: never clipped, it may stick out of the drop.
+    Popup=WaylandSurfaceRenderElement<GlesRenderer>,
+    /// An app's surface, clipped to its drop.
+    Surface=ClippedSurface,
+    /// The same, shrunk into a mini view.
+    Scaled=RescaleRenderElement<ClippedSurface>,
     Shader=PixelShaderElement,
 }
 
@@ -38,6 +45,8 @@ smithay::backend::renderer::element::render_elements! {
 pub struct DropShaders {
     water: GlesPixelProgram,
     highlight: GlesPixelProgram,
+    fake_app: GlesPixelProgram,
+    clip: GlesTexProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -73,7 +82,25 @@ impl DropShaders {
             format!("{COMMON}\n{}", include_str!("shaders/highlight.frag")),
             &uniform_names(&[]),
         )?;
-        let shaders = DropShaders { water, highlight };
+        let fake_app = renderer.compile_custom_pixel_shader(
+            format!("{COMMON}\n{}", include_str!("shaders/fake_app.frag")),
+            &uniform_names(&["grey"]),
+        )?;
+        let clip = renderer.compile_custom_texture_shader(
+            include_str!("shaders/clip.frag"),
+            &[
+                UniformName::new("to_drop", UniformType::Matrix3x3),
+                UniformName::new("half_size", UniformType::_2f),
+                UniformName::new("n", UniformType::_1f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
+        let shaders = DropShaders {
+            water,
+            highlight,
+            fake_app,
+            clip,
+        };
         renderer
             .egl_context()
             .user_data()
@@ -108,6 +135,209 @@ impl DropShaders {
             uniforms,
             Kind::Unspecified,
         )
+    }
+}
+
+impl DropShaders {
+    /// A flat grey stand-in app, shaped like a real one (offscreen scenes, tests).
+    pub fn fake_app(&self, drop: &Drop, page: Size, scale: f64, grey: f32) -> PixelShaderElement {
+        let (area, mut uniforms) = shader_inputs(drop, page, scale, 0.0);
+        uniforms.push(Uniform::new("grey", grey));
+        PixelShaderElement::new(
+            self.fake_app.clone(),
+            area,
+            None,
+            1.0,
+            uniforms,
+            Kind::Unspecified,
+        )
+    }
+
+    /// Clip an app surface to its drop.
+    pub fn clip(
+        &self,
+        surface: WaylandSurfaceRenderElement<GlesRenderer>,
+        drop: &Drop,
+        page: Size,
+        scale: f64,
+    ) -> ClippedSurface {
+        ClippedSurface::new(surface, Some(self.clip.clone()), drop, page, scale)
+    }
+}
+
+/// Where a drop clips its app, in logical px.
+#[derive(Debug, Clone, Copy)]
+struct Clip {
+    centre: (f64, f64),
+    half: (f64, f64),
+    n: f64,
+    scale: f64,
+}
+
+/// An app surface drawn through the clip shader, so only the part inside
+/// the drop's inner superellipse shows. Without the shader (it failed to
+/// compile) it draws the plain rectangle.
+#[derive(Debug)]
+pub struct ClippedSurface {
+    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+    program: Option<GlesTexProgram>,
+    clip: Clip,
+}
+
+impl ClippedSurface {
+    pub fn new(
+        inner: WaylandSurfaceRenderElement<GlesRenderer>,
+        program: Option<GlesTexProgram>,
+        drop: &Drop,
+        page: Size,
+        scale: f64,
+    ) -> Self {
+        let half = drop.inner_half();
+        Self {
+            inner,
+            program,
+            clip: Clip {
+                centre: (drop.centre.x, drop.centre.y),
+                half: (half.w, half.h),
+                n: drop.exponent(page),
+                scale,
+            },
+        }
+    }
+
+    /// Uniforms for the clip shader, for one draw of this surface's texture.
+    fn uniforms(
+        &self,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        texture: smithay::utils::Size<i32, Buffer>,
+    ) -> Option<Vec<Uniform<'static>>> {
+        let tex_mat = texture_matrix(src, dst, texture, self.inner.transform());
+        // Texture coordinates back to pixels inside `dst`...
+        let to_dst = tex_mat.invert()?;
+        // ...then to logical px from the drop's centre.
+        let s = self.clip.scale;
+        let to_drop = Matrix3::from_nonuniform_scale(1.0 / s, 1.0 / s)
+            * Matrix3::from_translation(Vector2::new(
+                dst.loc.x as f64 - self.clip.centre.0 * s,
+                dst.loc.y as f64 - self.clip.centre.1 * s,
+            ))
+            * to_dst;
+        let m: &[f64; 9] = to_drop.as_ref();
+        let matrix = m.map(|v| v as f32);
+        Some(vec![
+            Uniform::new(
+                "to_drop",
+                UniformValue::Matrix3x3 {
+                    matrices: vec![matrix],
+                    transpose: false,
+                },
+            ),
+            Uniform::new(
+                "half_size",
+                (self.clip.half.0 as f32, self.clip.half.1 as f32),
+            ),
+            Uniform::new("n", self.clip.n as f32),
+            Uniform::new("px", (1.0 / s) as f32),
+        ])
+    }
+}
+
+/// The matrix Smithay's GLES renderer uses to turn pixel positions inside
+/// `dst` into texture coordinates (a copy of its private `build_texture_mat`).
+fn texture_matrix(
+    src: Rectangle<f64, Buffer>,
+    dst: Rectangle<i32, Physical>,
+    texture: smithay::utils::Size<i32, Buffer>,
+    transform: Transform,
+) -> Matrix3<f64> {
+    let dst_src = transform.transform_size(src.size);
+    let sx = dst_src.w / dst.size.w.max(1) as f64;
+    let sy = dst_src.h / dst.size.h.max(1) as f64;
+    let mut mat = Matrix3::from_nonuniform_scale(sx, sy);
+    let t: Matrix3<f64> = transform.matrix().cast().unwrap_or(Matrix3::identity());
+    let (w, h) = (dst_src.w, dst_src.h);
+    let translation = match transform {
+        Transform::Normal | Transform::Flipped90 => (0.0, 0.0),
+        Transform::_90 => (0.0, w),
+        Transform::_180 => (w, h),
+        Transform::_270 => (h, 0.0),
+        Transform::Flipped => (w, 0.0),
+        Transform::Flipped180 => (0.0, h),
+        Transform::Flipped270 => (h, w),
+    };
+    mat = Matrix3::from_translation(Vector2::new(translation.0, translation.1)) * t * mat;
+    mat = Matrix3::from_translation(Vector2::new(src.loc.x, src.loc.y)) * mat;
+    Matrix3::from_nonuniform_scale(1.0 / texture.w.max(1) as f64, 1.0 / texture.h.max(1) as f64)
+        * mat
+}
+
+impl Element for ClippedSurface {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        if self.program.is_some() {
+            // The clipped corners are see-through.
+            OpaqueRegions::default()
+        } else {
+            self.inner.opaque_regions(scale)
+        }
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for ClippedSurface {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let uniforms = match (&self.program, self.inner.texture()) {
+            (Some(_), WaylandSurfaceTexture::Texture(texture)) => {
+                self.uniforms(src, dst, texture.size())
+            }
+            _ => None,
+        };
+        let Some((program, uniforms)) = self.program.clone().zip(uniforms) else {
+            return self.inner.draw(frame, src, dst, damage, opaque_regions);
+        };
+        frame.override_default_tex_program(program, uniforms);
+        let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
+        frame.clear_tex_program_override();
+        result
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        // Never hand the raw buffer to a plane: it would skip the clip.
+        None
     }
 }
 

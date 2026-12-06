@@ -16,10 +16,6 @@ use smithay::{
         renderer::{
             Bind, ExportMem, ImportDma, Offscreen,
             damage::OutputDamageTracker,
-            element::{
-                Kind,
-                solid::{SolidColorBuffer, SolidColorRenderElement},
-            },
             gles::{GlesRenderer, GlesTexture},
         },
     },
@@ -121,19 +117,9 @@ pub fn scene_elements(
 ) -> Vec<MeniscusElement> {
     let mut out = Vec::new();
     for w in windows.iter().rev() {
-        let o = w.drop.content_origin();
-        let buffer = SolidColorBuffer::new(
-            (
-                w.drop.content.w.round() as i32,
-                w.drop.content.h.round() as i32,
-            ),
-            [w.grey, w.grey, w.grey, 1.0],
-        );
-        let loc = smithay::utils::Point::<f64, smithay::utils::Logical>::from((o.x, o.y))
-            .to_physical_precise_round(scale);
         out.push(MeniscusElement::Shader(shaders.over(&w.drop, page, scale)));
-        out.push(MeniscusElement::Solid(
-            SolidColorRenderElement::from_buffer(&buffer, loc, scale, 1.0, Kind::Unspecified),
+        out.push(MeniscusElement::Shader(
+            shaders.fake_app(&w.drop, page, scale, w.grey),
         ));
         out.push(MeniscusElement::Shader(shaders.under(&w.drop, page, scale)));
     }

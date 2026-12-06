@@ -84,10 +84,21 @@ fn check_scene(name: &str) {
                 }
                 match region {
                     Region::Content => {
-                        assert!(
-                            (px[0] as i32 - grey).abs() <= 1,
-                            "{name}: content at {p:?} is {px:?}, want grey {grey}"
-                        );
+                        // Within a ring's width of the app's edge the water's
+                        // sheen may lighten it; deeper in, the app is untouched.
+                        let ring = d.ring();
+                        let deep = Point::new(p.x + dx * ring, p.y + dy * ring);
+                        if d.region(deep, PAGE) == Region::Content {
+                            assert!(
+                                (px[0] as i32 - grey).abs() <= 1,
+                                "{name}: content at {p:?} is {px:?}, want grey {grey}"
+                            );
+                        } else {
+                            assert!(
+                                px[0] as i32 >= grey - 1 && px[0] == px[1],
+                                "{name}: app edge at {p:?} is {px:?}, want grey {grey} or lighter"
+                            );
+                        }
                     }
                     Region::Water => {
                         let is_page = px[..3] == page_rgb;
