@@ -245,9 +245,14 @@ impl MeniscusState {
                 if let Some(to) = self.page.window_at(crate::model::Point::new(
                     self.input.pointer.x,
                     self.input.pointer.y,
-                )) && self.page.link(from, to, WireKind::Manual)
-                {
-                    tracing::info!(?from, ?to, "wired by hand");
+                )) {
+                    if self.page.link(from, to, WireKind::Manual) {
+                        tracing::info!(?from, ?to, "wired by hand");
+                    } else {
+                        tracing::info!(?from, ?to, "no wire: same drop or already wired");
+                    }
+                } else {
+                    tracing::info!(?from, "no wire: let go over the page");
                 }
                 self.needs_redraw = true;
                 self.refresh_pointer_focus(time);
@@ -321,6 +326,7 @@ impl MeniscusState {
                 // A left press on the water starts drawing a wire (it only
                 // becomes one if released over another drop).
                 if button == BTN_LEFT && hit.region == Region::Water {
+                    tracing::info!(from = ?id, "drawing a wire");
                     self.input.wiring = Some(id);
                     self.input.focus_only.insert(button);
                     return;

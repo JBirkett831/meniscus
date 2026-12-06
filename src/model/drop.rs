@@ -30,6 +30,10 @@ pub const CIRCLE_END: f64 = 0.25;
 pub const DROPLET_ACROSS: f64 = 32.0;
 /// Space left between a puddle and the page edge.
 pub const PUDDLE_MARGIN: f64 = 24.0;
+/// The app's edge fades into the water over 0.6 ring widths; the outer part
+/// of that, where the app is less than half there, counts as water for the
+/// pointer (so what looks like water acts like water).
+pub const APP_EDGE: f64 = 0.3;
 /// The water ring's width, as a share of the content's shorter half-side...
 pub const RING_SHARE: f64 = 0.22;
 /// ...but never thinner than this...
@@ -163,7 +167,10 @@ impl Drop {
         let dx = p.x - self.centre.x;
         let dy = p.y - self.centre.y;
         let n = self.exponent(page);
-        if superellipse(dx, dy, self.inner_half(page), n) <= 1.0 {
+        let inner = self.inner_half(page);
+        let edge = (APP_EDGE * self.ring()).min(inner.w.min(inner.h) * 0.5);
+        let app = Size::new(inner.w - edge, inner.h - edge);
+        if superellipse(dx, dy, app, n) <= 1.0 {
             Region::Content
         } else if superellipse(dx, dy, self.outline_half(page), n) <= 1.0 {
             Region::Water
@@ -245,13 +252,15 @@ mod tests {
     fn the_app_fills_the_drop_and_its_corners_are_cut_off() {
         let d = drop(400.0, 300.0);
         let c = d.centre;
-        // The middle of each edge of the app's rectangle shows...
+        // The middle of each edge of the app's rectangle shows (inside the
+        // faded edge, which the pointer treats as water)...
+        let edge = APP_EDGE * d.ring() + 1.0;
         assert_eq!(
-            d.region(Point::new(c.x + 199.0, c.y), PAGE),
+            d.region(Point::new(c.x + 200.0 - edge, c.y), PAGE),
             Region::Content
         );
         assert_eq!(
-            d.region(Point::new(c.x, c.y - 149.0), PAGE),
+            d.region(Point::new(c.x, c.y - 150.0 + edge), PAGE),
             Region::Content
         );
         // ...its corners don't: they are water or the page.
@@ -330,7 +339,9 @@ mod tests {
         assert_eq!(d.region(c, PAGE), Region::Content);
         // Straight right: app, then the water ring, then the page.
         let right = |x: f64| d.region(Point::new(c.x + x, c.y), PAGE);
-        assert_eq!(right(inner.w - 2.0), Region::Content);
+        assert_eq!(right(inner.w - APP_EDGE * ring - 2.0), Region::Content);
+        // The faded outer edge of the app is water to the pointer.
+        assert_eq!(right(inner.w - APP_EDGE * ring + 2.0), Region::Water);
         assert_eq!(right(inner.w + ring / 2.0), Region::Water);
         assert_eq!(right(inner.w + ring + 2.0), Region::Outside);
         // The empty corner of the bounding box is outside the oval.

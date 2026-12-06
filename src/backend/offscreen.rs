@@ -312,6 +312,9 @@ pub fn render_windows(
             scale,
         ));
     }
+    if links.ring.is_none() {
+        elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale)));
+    }
     elements.extend(scene_elements(&shaders, windows, links, page, scale));
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
     let mut fb = renderer.bind(&mut texture)?;

@@ -20,6 +20,10 @@ pub const TOP_ANGLE: f64 = 80.0;
 pub const BOTTOM_ANGLE: f64 = 8.0;
 /// Clicking this square in the corner opens the ring.
 pub const CORNER: f64 = 48.0;
+/// While closed, a small half-ring sits in the corner (inside the click
+/// square) so you can see where it lives.
+pub const RESTING_IN: f64 = 16.0;
+pub const RESTING_OUT: f64 = 40.0;
 
 /// What a point is over while the ring is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

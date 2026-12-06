@@ -206,7 +206,7 @@ impl MeniscusState {
     /// Open the ring, looking for installed apps afresh.
     pub fn open_ring(&mut self) {
         let apps = scan(&self.app_dirs);
-        tracing::debug!(apps = apps.len(), "half-ring opened");
+        tracing::info!(apps = apps.len(), "half-ring opened");
         self.launcher = Some(OpenRing {
             ring: Ring::default(),
             apps,

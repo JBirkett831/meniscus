@@ -62,16 +62,19 @@ impl MeniscusState {
         };
         let page = self.page.size();
         let mut elements = Vec::new();
-        // The open ring is above everything.
-        if let (Some(shaders), Some(open)) = (&shaders, self.launcher.clone()) {
-            elements.extend(super::launcher::ring_elements(
-                &open,
-                shaders,
-                &mut self.text,
-                renderer,
-                page,
-                scale,
-            ));
+        // The ring is above everything: open, or resting small in its corner.
+        if let Some(shaders) = &shaders {
+            match self.launcher.clone() {
+                Some(open) => elements.extend(super::launcher::ring_elements(
+                    &open,
+                    shaders,
+                    &mut self.text,
+                    renderer,
+                    page,
+                    scale,
+                )),
+                None => elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale))),
+            }
         }
         // Then beads.
         if let Some(shaders) = &shaders {

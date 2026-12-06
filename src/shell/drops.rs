@@ -199,11 +199,28 @@ impl DropShaders {
         )
     }
 
-    /// The half-ring's band on a page of height `page_h`, with a pill behind
-    /// `pill` (x, y-up from the bottom, width, height; width 0 = none).
+    /// The open half-ring's band on a page of height `page_h`, with a pill
+    /// behind `pill` (x, y-up from the bottom, width, height; width 0 = none).
     pub fn ring(&self, page_h: f64, pill: (f64, f64, f64, f64), scale: f64) -> PixelShaderElement {
         use crate::model::ring::{BAND_IN, BAND_OUT, RADIUS};
-        let reach = (RADIUS + BAND_OUT + 30.0).ceil();
+        self.ring_band(page_h, RADIUS - BAND_IN, RADIUS + BAND_OUT, pill, scale)
+    }
+
+    /// The small half-ring resting in the corner while the ring is closed.
+    pub fn resting_ring(&self, page_h: f64, scale: f64) -> PixelShaderElement {
+        use crate::model::ring::{RESTING_IN, RESTING_OUT};
+        self.ring_band(page_h, RESTING_IN, RESTING_OUT, (0.0, 0.0, 0.0, 0.0), scale)
+    }
+
+    fn ring_band(
+        &self,
+        page_h: f64,
+        inner: f64,
+        outer: f64,
+        pill: (f64, f64, f64, f64),
+        scale: f64,
+    ) -> PixelShaderElement {
+        let reach = (outer + 30.0).ceil();
         let top = (page_h - reach).floor();
         PixelShaderElement::new(
             self.ring.clone(),
@@ -215,8 +232,8 @@ impl DropShaders {
             1.0,
             vec![
                 Uniform::new("area", (reach as f32, (page_h - top) as f32)),
-                Uniform::new("inner", (RADIUS - BAND_IN) as f32),
-                Uniform::new("outer", (RADIUS + BAND_OUT) as f32),
+                Uniform::new("inner", inner as f32),
+                Uniform::new("outer", outer as f32),
                 Uniform::new(
                     "pill",
                     (pill.0 as f32, pill.1 as f32, pill.2 as f32, pill.3 as f32),
