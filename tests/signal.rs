@@ -152,7 +152,9 @@ fn closing_or_hiding_a_window_takes_its_wires() {
     let token = client.activation_token(Some(&a.surface));
     client.activate(&token, &c_surface.surface);
     eventually(&meniscus, |s| s.page.signal().wires().len() == 1);
+    client.roundtrip();
     a.toplevel.destroy();
+    a.xdg_surface.destroy();
     a.surface.destroy();
     client.roundtrip();
     eventually(&meniscus, |s| s.page.signal().wires().is_empty());
@@ -413,7 +415,11 @@ fn a_bead_whose_app_closes_is_gone_with_its_wires() {
     eventually(&meniscus, |s| s.page.signal().wires().len() == 1);
     alt_m(&meniscus);
     eventually(&meniscus, |s| s.page.is_away(B));
+    // Take the "suspended" configure first, as a real app would, then close
+    // in the proper order.
+    client.roundtrip();
     b.toplevel.destroy();
+    b.xdg_surface.destroy();
     b.surface.destroy();
     client.roundtrip();
     let snap = eventually(&meniscus, |s| s.page.beads().is_empty());
