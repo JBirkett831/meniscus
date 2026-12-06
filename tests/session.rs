@@ -243,3 +243,50 @@ fn an_app_can_lock_the_pointer_and_still_get_raw_motion() {
         "but raw motion arrives"
     );
 }
+
+// ---- Screen copies (sharing, screenshots) ----
+
+#[test]
+fn a_screen_copy_gets_the_page() {
+    if meniscus::backend::offscreen::gpu_renderer().is_err() {
+        eprintln!("skipping: no GPU");
+        return;
+    }
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (w, h, pixels) = client.copy_screen(&meniscus, None).expect("copy failed");
+    assert_eq!((w, h), (SIZE.0 as u32, SIZE.1 as u32));
+    // The empty page, #fbfbfa, as ARGB8888 bytes (B, G, R, A), in the middle.
+    let i = ((h / 2 * w + w / 2) * 4) as usize;
+    assert_eq!(&pixels[i..i + 4], &[0xfa, 0xfb, 0xfb, 0xff]);
+
+    // A region: just that part, its own size.
+    let (rw, rh, _) = client
+        .copy_screen(&meniscus, Some((100, 50, 64, 32)))
+        .expect("region copy failed");
+    assert_eq!((rw, rh), (64, 32));
+}
+
+#[test]
+fn a_screen_copy_shows_the_drops() {
+    if meniscus::backend::offscreen::gpu_renderer().is_err() {
+        eprintln!("skipping: no GPU");
+        return;
+    }
+    let meniscus = Headless::start();
+    meniscus.set_motion(false);
+    let mut client = Client::connect(&meniscus);
+    let _app = client.mapped_toplevel(); // filled with 0x80 grey
+    let c = eventually(&meniscus, |s| s.page.drop(A).is_some())
+        .page
+        .drop(A)
+        .unwrap()
+        .centre;
+    let (w, _, pixels) = client.copy_screen(&meniscus, None).expect("copy failed");
+    let i = ((c.y as u32 * w + c.x as u32) * 4) as usize;
+    assert_ne!(
+        &pixels[i..i + 4],
+        &[0xfa, 0xfb, 0xfb, 0xff],
+        "the app is in the copy"
+    );
+}

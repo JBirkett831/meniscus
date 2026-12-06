@@ -103,7 +103,15 @@ impl Headless {
                 })
                 .expect("command channel");
             ready_tx.send(()).ok();
+            // A GPU renderer, made the first time a screen copy is asked for
+            // (if there is a GPU; without one, copies fail).
+            let mut copier: Option<Option<smithay::backend::renderer::gles::GlesRenderer>> = None;
             while state.running {
+                if state.has_copies() {
+                    let renderer = copier
+                        .get_or_insert_with(|| crate::backend::offscreen::gpu_renderer().ok());
+                    state.serve_copies(renderer.as_mut());
+                }
                 if event_loop
                     .dispatch(Some(Duration::from_millis(5)), &mut state)
                     .is_err()

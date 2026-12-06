@@ -150,6 +150,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(None) => {}
                 Err(err) => tracing::warn!(?err, "rendering failed"),
             }
+            // Screen copies (sharing, screenshots) are drawn after the frame.
+            if state.has_copies() {
+                state.serve_copies(Some(backend.renderer()));
+            }
         }
         state.send_frames();
         state.dispatch(&mut display);

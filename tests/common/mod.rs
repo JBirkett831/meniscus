@@ -72,6 +72,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
+use wayland_protocols_wlr::screencopy::v1::client::{
+    zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
+    zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+};
 
 pub const WIN_W: i32 = 200;
 pub const WIN_H: i32 = 100;
@@ -110,6 +114,11 @@ pub struct State {
     pub relative: Vec<(f64, f64)>,
     /// Whether a pointer lock is on.
     pub pointer_locked: bool,
+    /// The latest screen copy: the buffer asked for (w, h, stride), and
+    /// whether it came back ready or failed.
+    pub copy_buffer: Option<(u32, u32, u32)>,
+    pub copy_ready: bool,
+    pub copy_failed: bool,
     /// Key events the client got.
     pub keys: usize,
     /// Frame callbacks that have fired.
@@ -296,6 +305,71 @@ impl Client {
         relative.get_relative_pointer(&pointer, &self.qh, ());
         constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &self.qh, ());
         self.roundtrip();
+    }
+
+    /// Ask for a copy of the screen (or `region` of it, logical px), as
+    /// grim or the screen-sharing portal does. Returns its pixels as ARGB8888
+    /// bytes with their width and height, or `None` if it failed.
+    pub fn copy_screen(
+        &mut self,
+        meniscus: &Headless,
+        region: Option<(i32, i32, i32, i32)>,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        use std::os::unix::fs::FileExt;
+        let manager: ZwlrScreencopyManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=3, ())
+            .expect("zwlr_screencopy_manager_v1");
+        let output: WlOutput = self.globals.bind(&self.qh, 1..=4, ()).expect("wl_output");
+        self.state.copy_buffer = None;
+        self.state.copy_ready = false;
+        self.state.copy_failed = false;
+        let frame = match region {
+            None => manager.capture_output(0, &output, &self.qh, ()),
+            Some((x, y, w, h)) => {
+                manager.capture_output_region(0, &output, x, y, w, h, &self.qh, ())
+            }
+        };
+        self.roundtrip();
+        let (w, h, stride) = self.state.copy_buffer?;
+        let size = (stride * h) as usize;
+        let path = std::env::temp_dir().join(format!(
+            "meniscus-copy-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("shm file");
+        std::fs::remove_file(&path).ok();
+        file.set_len(size as u64).expect("size shm");
+        let pool = self
+            .shm
+            .create_pool(file.as_fd(), size as i32, &self.qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            w as i32,
+            h as i32,
+            stride as i32,
+            wl_shm::Format::Argb8888,
+            &self.qh,
+            (),
+        );
+        frame.copy(&buffer);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.state.copy_ready && !self.state.copy_failed && Instant::now() < deadline {
+            meniscus.snapshot();
+            self.roundtrip();
+        }
+        if !self.state.copy_ready {
+            return None;
+        }
+        let mut pixels = vec![0u8; size];
+        file.read_exact_at(&mut pixels, 0).expect("read shm");
+        Some((w, h, pixels))
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -763,6 +837,31 @@ impl Dispatch<ZwpRelativePointerV1, ()> for State {
     ) {
         if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
             state.relative.push((dx, dy));
+        }
+    }
+}
+
+delegate_noop!(State: ignore ZwlrScreencopyManagerV1);
+
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                width,
+                height,
+                stride,
+                ..
+            } => state.copy_buffer = Some((width, height, stride)),
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => state.copy_ready = true,
+            zwlr_screencopy_frame_v1::Event::Failed => state.copy_failed = true,
+            _ => {}
         }
     }
 }

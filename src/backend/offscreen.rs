@@ -508,6 +508,9 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 break;
             }
             drop(fb);
+            if state.has_copies() {
+                state.serve_copies(Some(r));
+            }
             drop(guard);
             state.send_frames();
             state.dispatch(&mut display);

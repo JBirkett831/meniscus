@@ -11,6 +11,7 @@ pub mod lock;
 pub mod memory;
 pub mod motion;
 pub mod render;
+pub mod screencopy;
 mod signal;
 pub mod spawn;
 pub mod text;
@@ -129,6 +130,8 @@ pub struct MeniscusState {
     pub pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
     pub relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
     pub cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
+    /// Screen copies waiting to be drawn.
+    pub(crate) copies: Vec<screencopy::PendingCopy>,
     /// A layer surface (say a notification) that took the keyboard when clicked.
     pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
@@ -191,6 +194,7 @@ impl MeniscusState {
             .insert_source(Generic::new(fd, Interest::READ, Mode::Level), |_, _, _| {
                 Ok(PostAction::Continue)
             })?;
+        screencopy::create_global(&dh);
 
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -266,6 +270,7 @@ impl MeniscusState {
                 smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(&dh),
             relative_pointer_state:
                 smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh),
+            copies: Vec::new(),
             cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(
                 &dh,
             ),
