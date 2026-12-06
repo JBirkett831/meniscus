@@ -66,8 +66,18 @@ fn a_window_opened_by_another_travels_from_it() {
     let b = client.unmapped_toplevel();
     client.activate(&token, &b.surface);
     client.attach_buffer(&b.surface, WIN_W, WIN_H);
-    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
     assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Travel { from }));
+    // It lands beside its opener, clear of it, so the wire shows.
+    let (a_drop, b_drop) = (snap.page.drop(A).unwrap(), snap.page.drop(B).unwrap());
+    let page = snap.page.size();
+    assert!(
+        (b_drop.centre.x - a_drop.centre.x).abs()
+            >= a_drop.outline_half(page).w + b_drop.outline_half(page).w
+            || (b_drop.centre.y - a_drop.centre.y).abs()
+                >= a_drop.outline_half(page).h + b_drop.outline_half(page).h,
+        "{a_drop:?} and {b_drop:?} overlap"
+    );
 }
 
 #[test]
@@ -176,6 +186,33 @@ fn a_bead_closing_leaves_no_ghost() {
     client.roundtrip();
     let snap = eventually(&meniscus, |s| s.page.beads().is_empty());
     assert_eq!(snap.ghosts, 0);
+}
+
+#[test]
+fn with_motion_off_nothing_moves_but_opened_drops_still_land_beside() {
+    let meniscus = Headless::start();
+    meniscus.set_motion(false);
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    let token = client.activation_token(Some(&a.surface));
+    let b = client.unmapped_toplevel();
+    client.activate(&token, &b.surface);
+    client.attach_buffer(&b.surface, WIN_W, WIN_H);
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(snap.motions.is_empty() && !snap.animating);
+    let (a_drop, b_drop) = (snap.page.drop(A).unwrap(), snap.page.drop(B).unwrap());
+    assert!(
+        (b_drop.centre.x - a_drop.centre.x).abs()
+            >= a_drop.outline_half(snap.page.size()).w + b_drop.outline_half(snap.page.size()).w,
+        "beside its opener"
+    );
+    client.roundtrip();
+    b.toplevel.destroy();
+    b.xdg_surface.destroy();
+    b.surface.destroy();
+    client.roundtrip();
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_none());
+    assert_eq!(snap.ghosts, 0, "no drying ghost");
 }
 
 use wayland_client::Proxy;

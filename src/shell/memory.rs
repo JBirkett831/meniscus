@@ -34,6 +34,8 @@ pub(crate) struct MemoryState {
     changed_at: Option<Instant>,
     /// Each window's app id, as it was when the window appeared.
     pub app_ids: HashMap<WindowId, String>,
+    /// Windows placed where their app was last time (left there).
+    pub recalled: std::collections::HashSet<WindowId>,
 }
 
 impl MeniscusState {
@@ -53,6 +55,7 @@ impl MeniscusState {
             seen: text,
             changed_at: None,
             app_ids: std::mem::take(&mut self.memory.app_ids),
+            recalled: std::mem::take(&mut self.memory.recalled),
         };
     }
 
@@ -64,12 +67,14 @@ impl MeniscusState {
         self.memory.app_ids.insert(id, app_id.clone());
         if first && let Some(drop) = self.memory.memory.recall(&app_id, &self.page) {
             self.page.place(id, drop);
+            self.memory.recalled.insert(id);
             self.needs_redraw = true;
         }
     }
 
     /// A window is leaving: keep where its drop was, then forget the window.
     pub(crate) fn forget_window_memory(&mut self, id: WindowId) {
+        self.memory.recalled.remove(&id);
         if let (Some(app_id), Some(drop)) = (self.memory.app_ids.remove(&id), self.page.drop(id)) {
             self.memory
                 .memory

@@ -59,6 +59,9 @@ enum Command {
     AppDirs(Vec<std::path::PathBuf>),
     MemoryFile(std::path::PathBuf),
     Clock(u64),
+    SetMotion(bool),
+    /// Answered once everything sent before it has been handled.
+    Barrier(mpsc::Sender<()>),
     Stop,
 }
 
@@ -83,6 +86,7 @@ impl Headless {
                 false,
             )
             .expect("meniscus state");
+            state.motion_enabled = true;
             event_loop
                 .handle()
                 .insert_source(receiver, |event, _, state| {
@@ -135,48 +139,67 @@ impl Headless {
     }
 
     pub fn pointer_motion(&self, x: f64, y: f64) {
-        self.send(Command::Motion(x, y));
+        self.send_and_wait(Command::Motion(x, y));
     }
 
     pub fn pointer_button(&self, button: u32, pressed: bool) {
-        self.send(Command::Button(button, pressed));
+        self.send_and_wait(Command::Button(button, pressed));
     }
 
     /// `keycode` is an xkb keycode (Linux evdev code + 8).
     pub fn key(&self, keycode: u32, pressed: bool) {
-        self.send(Command::Key(keycode, pressed));
+        self.send_and_wait(Command::Key(keycode, pressed));
     }
 
     /// Scroll vertically by `amount` logical px (positive = down), as a trackpad would.
     pub fn scroll(&self, amount: f64) {
+        // Not waited for: scrolls are meant to arrive in bursts (several per frame).
         self.send(Command::Scroll(amount));
     }
 
     /// Look for installed apps in these directories instead of the system's.
     pub fn set_app_dirs(&self, dirs: Vec<std::path::PathBuf>) {
-        self.send(Command::AppDirs(dirs));
+        self.send_and_wait(Command::AppDirs(dirs));
     }
 
     /// Keep drop memory in this file (read now, saved when quiet and on stop).
     pub fn use_memory_file(&self, path: std::path::PathBuf) {
-        self.send(Command::MemoryFile(path));
+        self.send_and_wait(Command::MemoryFile(path));
     }
 
     /// Set the motion clock (ms). From then on time only moves when a test
     /// moves it.
     pub fn set_clock(&self, ms: u64) {
-        self.send(Command::Clock(ms));
+        self.send_and_wait(Command::Clock(ms));
+    }
+
+    /// Turn motion on or off (it starts on, whatever MENISCUS_MOTION says,
+    /// so tests don't depend on the environment).
+    pub fn set_motion(&self, on: bool) {
+        self.send_and_wait(Command::SetMotion(on));
     }
 
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
-        self.send(Command::FocusLost);
+        self.send_and_wait(Command::FocusLost);
     }
 
     fn send(&self, command: Command) {
         self.commands
             .send(command)
             .expect("headless meniscus stopped");
+    }
+
+    /// Send a command and wait until meniscus has handled it, so whatever it
+    /// sends apps because of it is queued before anything a test does next
+    /// (input and app requests come in on different channels and could
+    /// otherwise be handled in either order).
+    fn send_and_wait(&self, command: Command) {
+        self.send(command);
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Barrier(tx));
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("headless meniscus did not answer");
     }
 }
 
@@ -240,6 +263,10 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::FocusLost => state.release_all_input(time),
         Command::AppDirs(dirs) => state.app_dirs = dirs,
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
+        Command::SetMotion(on) => state.motion_enabled = on,
+        Command::Barrier(reply) => {
+            let _ = reply.send(());
+        }
         Command::Clock(ms) => {
             state.set_fake_now(ms);
             state.motion_tick();

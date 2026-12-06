@@ -46,13 +46,10 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
-    /// `source` opened `target`: a bead travels along their wire, if the
-    /// target is new (not yet shown, or only just started falling) and the
-    /// source is a drop on the page.
+    /// `source` opened `target`: if the target is new (not yet shown, or
+    /// only just started falling) and the source is a drop on the page, the
+    /// target lands beside it and a bead travels along their wire.
     pub(crate) fn start_travel(&mut self, source: WindowId, target: WindowId) {
-        if !self.motion_enabled {
-            return;
-        }
         let Some(from) = self.page.drop(source).map(|d| d.centre) else {
             return;
         };
@@ -65,6 +62,15 @@ impl MeniscusState {
             Some(m) => m.kind == MotionKind::Fall && m.elapsed(now) < BECOMES_TRAVEL,
         };
         if fresh {
+            // A new drop lands beside its opener, so the wire shows (unless
+            // it was put back where its app was last time).
+            if !self.memory.recalled.contains(&target) {
+                self.page.place_beside(target, source);
+                self.needs_redraw = true;
+            }
+            if !self.motion_enabled {
+                return;
+            }
             self.motions
                 .insert(target, Motion::new(MotionKind::Travel { from }, now));
             self.needs_redraw = true;

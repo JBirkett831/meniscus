@@ -38,6 +38,10 @@ pub const BEAD_SPACING: f64 = 24.0;
 pub const BEAD_MARGIN: f64 = 24.0;
 /// A wired bead sits at least this far out from its partner's rim.
 pub const BEAD_MIN_OUT: f64 = 40.0;
+/// A drop opened by another lands this far beside it (between rims).
+pub const BESIDE_GAP: f64 = 96.0;
+/// ...shrinking to fit there, but never below this share of its size.
+pub const BESIDE_MIN_SCALE: f64 = 0.3;
 /// One scroll notch changes a drop's size by this factor.
 pub const NOTCH_FACTOR: f64 = 1.08;
 
@@ -192,6 +196,62 @@ impl Page {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
             .map(|(id, _, _)| id)
+    }
+
+    /// Move `id` beside `opener` so the wire between them shows: to the
+    /// right if it fits on the page, else left, below or above. If it fits
+    /// on no side, it shrinks (to no less than `BESIDE_MIN_SCALE`) to fit the
+    /// roomiest side; failing that it goes to the roomiest side anyway.
+    pub fn place_beside(&mut self, id: WindowId, opener: WindowId) -> bool {
+        let (Some(i), Some(o)) = (self.index(id), self.drop(opener)) else {
+            return false;
+        };
+        let page = self.size;
+        let oh = o.outline_half(page);
+        let c = o.centre;
+        // The room on each side: right, left, below, above.
+        let rooms = [
+            (page.w - (c.x + oh.w + BESIDE_GAP), page.h),
+            (c.x - oh.w - BESIDE_GAP, page.h),
+            (page.w, page.h - (c.y + oh.h + BESIDE_GAP)),
+            (page.w, c.y - oh.h - BESIDE_GAP),
+        ];
+        // Where the centre of a drop of half-size `dh` goes on that side.
+        let spot = |side: usize, dh: Size| match side {
+            0 => Point::new(c.x + oh.w + BESIDE_GAP + dh.w, c.y),
+            1 => Point::new(c.x - oh.w - BESIDE_GAP - dh.w, c.y),
+            2 => Point::new(c.x, c.y + oh.h + BESIDE_GAP + dh.h),
+            _ => Point::new(c.x, c.y - oh.h - BESIDE_GAP - dh.h),
+        };
+        let d = self.stack[i].drop;
+        let dh = d.outline_half(page);
+        // How far the drop must shrink to fit each side (1 = it fits as is).
+        let fits: Vec<f64> = rooms
+            .iter()
+            .map(|r| (r.0 / (2.0 * dh.w)).min(r.1 / (2.0 * dh.h)).clamp(0.0, 1.0))
+            .collect();
+        let (best_side, best_fit) = fits
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, f)| *f >= 1.0)
+            .or_else(|| {
+                fits.iter()
+                    .copied()
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+            })
+            .unwrap_or((0, 1.0));
+        let mut moved = d;
+        if (BESIDE_MIN_SCALE..1.0).contains(&best_fit) {
+            // The ring doesn't shrink with the content, so leave a margin.
+            moved = d.scaled(best_fit * 0.95, page);
+        }
+        let mdh = moved.outline_half(page);
+        moved.centre = spot(best_side, mdh);
+        self.stack[i].drop.content = moved.content;
+        self.stack[i].drop.centre = self.clamp(moved);
+        true
     }
 
     // ---- Wires ----
@@ -810,6 +870,59 @@ mod tests {
         page.put_away(WindowId(3));
         assert_eq!(page.nearest(from, Right), Some(WindowId(2)));
         assert_eq!(page.nearest(WindowId(9), Right), None);
+    }
+
+    #[test]
+    fn an_opened_drop_lands_beside_its_opener() {
+        let mut page = Page::new(PAGE); // 1000 x 800
+        page.place(WindowId(1), Drop::new(Point::new(300.0, 400.0), WIN));
+        page.add(WindowId(2), WIN);
+        assert!(page.place_beside(WindowId(2), WindowId(1)));
+        let (o, d) = (
+            page.drop(WindowId(1)).unwrap(),
+            page.drop(WindowId(2)).unwrap(),
+        );
+        assert_eq!(d.centre.y, o.centre.y, "to the right, level with it");
+        let gap = (d.centre.x - d.outline_half(PAGE).w) - (o.centre.x + o.outline_half(PAGE).w);
+        assert!((gap - BESIDE_GAP).abs() < 1e-6, "a clear gap: {gap}");
+
+        // No room on the right: it goes left.
+        page.place(WindowId(1), Drop::new(Point::new(850.0, 400.0), WIN));
+        page.place_beside(WindowId(2), WindowId(1));
+        assert!(page.drop(WindowId(2)).unwrap().centre.x < 850.0);
+        // A big opener in the middle: the new drop shrinks to fit beside it,
+        // fully on the page.
+        let mut page = Page::new(PAGE);
+        page.place(
+            WindowId(1),
+            Drop::new(Point::new(500.0, 400.0), Size::new(480.0, 300.0)),
+        );
+        page.place(
+            WindowId(2),
+            Drop::new(Point::new(500.0, 400.0), Size::new(480.0, 300.0)),
+        );
+        page.place_beside(WindowId(2), WindowId(1));
+        let (o, d) = (
+            page.drop(WindowId(1)).unwrap(),
+            page.drop(WindowId(2)).unwrap(),
+        );
+        let dh = d.outline_half(PAGE);
+        assert!(
+            d.content.w < 480.0 && d.content.w >= 480.0 * BESIDE_MIN_SCALE * 0.9,
+            "{:?}",
+            d.content
+        );
+        assert!(
+            d.centre.x - dh.w >= -1e-6
+                && d.centre.x + dh.w <= PAGE.w + 1e-6
+                && d.centre.y - dh.h >= -1e-6
+                && d.centre.y + dh.h <= PAGE.h + 1e-6,
+            "on the page: {d:?}"
+        );
+        let apart_x = (d.centre.x - o.centre.x).abs() >= dh.w + o.outline_half(PAGE).w;
+        let apart_y = (d.centre.y - o.centre.y).abs() >= dh.h + o.outline_half(PAGE).h;
+        assert!(apart_x || apart_y, "clear of its opener");
+        assert!(!page.place_beside(WindowId(9), WindowId(1)));
     }
 
     /// Review focus 5: the model must stay free of Smithay.

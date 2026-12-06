@@ -81,6 +81,7 @@ impl MeniscusState {
             self.link_and_focus(source, id, WireKind::Opened);
         }
         self.link_parent(id);
+        self.link_by_ancestry(id);
     }
 
     /// Wire a window to the window it names as its parent.
@@ -108,5 +109,129 @@ impl MeniscusState {
         }
         self.page.focus(target);
         self.sync_focus();
+    }
+}
+
+// ---- Wires from process ancestry ----
+
+/// How far up the process tree to look.
+const MAX_ANCESTORS: usize = 64;
+
+/// The parent of process `pid`, from `/proc/<pid>/stat`.
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (comm) state ppid ...": comm may hold spaces or parentheses, so
+    // read from after the last ')'.
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The window whose app is the nearest ancestor of process `pid`: `owner`
+/// maps a process to its window. Stops at `stop` (meniscus itself, which
+/// starts every app) and at the top of the tree.
+pub(crate) fn opener_by_ancestry(
+    pid: u32,
+    owner: impl Fn(u32) -> Option<WindowId>,
+    parent: impl Fn(u32) -> Option<u32>,
+    stop: u32,
+) -> Option<WindowId> {
+    let mut current = pid;
+    for _ in 0..MAX_ANCESTORS {
+        current = parent(current)?;
+        if current <= 1 || current == stop {
+            return None;
+        }
+        if let Some(id) = owner(current) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+impl MeniscusState {
+    /// The process id of the app that owns window `id` (from the kernel, so
+    /// it can't be faked by the app).
+    fn window_pid(&self, id: WindowId) -> Option<u32> {
+        let surface = self.window(id)?.wl_surface()?.into_owned();
+        let client = surface.client()?;
+        client
+            .get_credentials(&self.dh)
+            .ok()
+            .and_then(|c| u32::try_from(c.pid).ok())
+    }
+
+    /// A new window that no token linked: if an app on the page started its
+    /// process (say, `firefox &` typed in kitty), wire them.
+    pub(crate) fn link_by_ancestry(&mut self, id: WindowId) {
+        if self.page.signal().partners(id).next().is_some() {
+            return;
+        }
+        let Some(pid) = self.window_pid(id) else {
+            return;
+        };
+        // The topmost window of each other process on the page.
+        let mut owners = std::collections::HashMap::new();
+        for other in self.page.windows_bottom_to_top() {
+            if other == id {
+                continue;
+            }
+            if let Some(p) = self.window_pid(other)
+                && p != pid
+            {
+                owners.insert(p, other);
+            }
+        }
+        if let Some(source) = opener_by_ancestry(
+            pid,
+            |p| owners.get(&p).copied(),
+            parent_pid,
+            std::process::id(),
+        ) {
+            tracing::info!(?source, target = ?id, "opened by an app on the page (process tree)");
+            self.link_and_focus(source, id, WireKind::Opened);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fake process tree: child -> parent.
+    fn tree(pairs: &[(u32, u32)]) -> impl Fn(u32) -> Option<u32> + '_ {
+        move |pid| pairs.iter().find(|(c, _)| *c == pid).map(|(_, p)| *p)
+    }
+
+    #[test]
+    fn finds_the_nearest_ancestor_with_a_window() {
+        // meniscus 100 -> kitty 200 -> bash 300 -> firefox 400
+        let parents = [(400, 300), (300, 200), (200, 100), (100, 1)];
+        let owner = |p: u32| (p == 200).then_some(WindowId(7));
+        assert_eq!(
+            opener_by_ancestry(400, owner, tree(&parents), 100),
+            Some(WindowId(7))
+        );
+    }
+
+    #[test]
+    fn stops_at_meniscus_and_the_top() {
+        // Started by meniscus itself (the ring, Alt+Return): no opener.
+        let parents = [(400, 100), (100, 1)];
+        let owner = |p: u32| (p == 100).then_some(WindowId(1));
+        assert_eq!(opener_by_ancestry(400, owner, tree(&parents), 100), None);
+        // A process nobody on the page started.
+        let parents = [(400, 50), (50, 1)];
+        assert_eq!(opener_by_ancestry(400, |_| None, tree(&parents), 100), None);
+        // A loop in a broken tree ends.
+        let parents = [(400, 500), (500, 400)];
+        assert_eq!(opener_by_ancestry(400, |_| None, tree(&parents), 100), None);
+    }
+
+    #[test]
+    fn reads_parents_from_proc() {
+        let me = std::process::id();
+        let parent = parent_pid(me).expect("our own parent");
+        assert!(parent > 0 && parent != me);
+        assert_eq!(parent_pid(u32::MAX - 1), None);
     }
 }
