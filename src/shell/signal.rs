@@ -100,6 +100,9 @@ impl MeniscusState {
         if self.page.link(source, target, kind) {
             tracing::info!(?source, ?target, "wired");
         }
+        if kind == WireKind::Opened {
+            self.start_travel(source, target);
+        }
         if self.page.is_away(target) {
             self.restore(target);
         }

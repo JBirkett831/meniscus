@@ -6,6 +6,7 @@ mod handlers;
 pub mod input;
 pub mod launcher;
 pub mod memory;
+pub mod motion;
 pub mod render;
 mod signal;
 pub mod spawn;
@@ -118,6 +119,14 @@ pub struct MeniscusState {
     pub spawned: Vec<Vec<String>>,
     /// Where each app's drop was (kept between sessions).
     pub(crate) memory: memory::MemoryState,
+    /// Drops in motion, and closed drops still drying away.
+    pub motions: HashMap<WindowId, crate::model::motion::Motion>,
+    pub ghosts: Vec<motion::Ghost>,
+    pub(crate) motion_enabled: bool,
+    /// Set by tests to drive the motion clock by hand.
+    pub(crate) fake_now: Option<u64>,
+    /// The window being shown right now (while its wires are made).
+    pub(crate) just_shown: Vec<WindowId>,
 }
 
 impl MeniscusState {
@@ -213,6 +222,11 @@ impl MeniscusState {
             text: text::Text::load(),
             spawned: Vec::new(),
             memory: memory::MemoryState::default(),
+            motions: HashMap::new(),
+            ghosts: Vec::new(),
+            motion_enabled: motion::enabled_from_env(),
+            fake_now: None,
+            just_shown: Vec::new(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -229,6 +243,7 @@ impl MeniscusState {
             tracing::debug!(?err, "flushing clients failed");
         }
         self.memory_tick();
+        self.motion_tick();
     }
 
     pub fn quit(&mut self) {
@@ -579,8 +594,11 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64));
         self.windows.push((id, window));
         self.recall_drop(id, app_id);
+        self.just_shown.push(id);
         self.sync_focus();
         self.link_new_window(id);
+        self.just_shown.retain(|&j| j != id);
+        self.start_fall(id);
         self.update_surface_outputs();
         let time = self.now_ms();
         self.refresh_pointer_focus(time);
@@ -599,6 +617,7 @@ impl MeniscusState {
         self.requested.remove(&id);
         self.drop_cache.remove(&id);
         self.forget_window_memory(id);
+        self.start_close(id);
         self.page.remove(id);
         self.sync_focus();
         Some(window)

@@ -1,0 +1,181 @@
+//! Milestone 4 (Motion) against a headless meniscus, on a clock the tests
+//! move by hand (so nothing sleeps or flakes).
+
+mod common;
+
+use common::{Client, WIN_H, WIN_W, eventually};
+use meniscus::{
+    backend::none::Headless,
+    model::{
+        WindowId,
+        motion::{CLOSE_TOTAL, MotionKind},
+    },
+    shell::input::BTN_LEFT,
+};
+
+const A: WindowId = WindowId(1);
+const B: WindowId = WindowId(2);
+
+fn kind_of(meniscus: &Headless, id: WindowId) -> Option<MotionKind> {
+    meniscus
+        .snapshot()
+        .motions
+        .into_iter()
+        .find(|(m, _)| *m == id)
+        .map(|(_, k)| k)
+}
+
+#[test]
+fn a_new_window_falls_and_then_rests() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(1_000);
+    let mut client = Client::connect(&meniscus);
+    let _a = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    assert_eq!(kind_of(&meniscus, A), Some(MotionKind::Fall));
+    assert!(meniscus.snapshot().animating);
+
+    meniscus.set_clock(1_500);
+    assert_eq!(
+        kind_of(&meniscus, A),
+        Some(MotionKind::Fall),
+        "still moving"
+    );
+    meniscus.set_clock(3_000);
+    let snap = meniscus.snapshot();
+    assert!(snap.motions.is_empty());
+    assert!(
+        !snap.animating,
+        "nothing left moving: no more redraws asked for"
+    );
+}
+
+#[test]
+fn a_window_opened_by_another_travels_from_it() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    meniscus.set_clock(5_000);
+    let from = eventually(&meniscus, |s| s.motions.is_empty())
+        .page
+        .drop(A)
+        .unwrap()
+        .centre;
+    let token = client.activation_token(Some(&a.surface));
+    let b = client.unmapped_toplevel();
+    client.activate(&token, &b.surface);
+    client.attach_buffer(&b.surface, WIN_W, WIN_H);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Travel { from }));
+}
+
+#[test]
+fn a_wire_soon_after_showing_turns_a_fall_into_a_travel() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    meniscus.set_clock(5_000);
+    eventually(&meniscus, |s| s.motions.is_empty());
+
+    // B shows and starts falling; its opener's token arrives 100 ms later.
+    let b = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Fall));
+    meniscus.set_clock(5_100);
+    let token = client.activation_token(Some(&a.surface));
+    client.activate(&token, &b.surface);
+    assert!(matches!(
+        kind_of(&meniscus, B),
+        Some(MotionKind::Travel { .. })
+    ));
+
+    // Too late (600 ms in): it keeps falling.
+    let c = client.mapped_toplevel();
+    let c_id = WindowId(3);
+    eventually(&meniscus, |s| s.page.drop(c_id).is_some());
+    meniscus.set_clock(5_700);
+    let token = client.activation_token(Some(&a.surface));
+    client.activate(&token, &c.surface);
+    assert_eq!(kind_of(&meniscus, c_id), Some(MotionKind::Fall));
+}
+
+#[test]
+fn a_falling_drop_already_answers_where_it_will_land() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let a = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    meniscus.set_clock(50); // still high above the page
+    assert_eq!(kind_of(&meniscus, A), Some(MotionKind::Fall));
+    let d = snap.page.drop(A).unwrap();
+    meniscus.pointer_motion(d.centre.x, d.centre.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.snapshot();
+    client.roundtrip();
+    assert!(
+        client
+            .state
+            .buttons
+            .iter()
+            .any(|(s, _, p)| *p && *s == Some(a.surface.id().clone())),
+        "the click reached the app: {:?}",
+        client.state.buttons
+    );
+    // And it was asked to be its real size, not its falling shape.
+    let want = (d.content.w.round() as i32, d.content.h.round() as i32);
+    assert_eq!(client.state.configure_sizes.last(), Some(&want));
+}
+
+#[test]
+fn a_closed_window_dries_away_and_is_then_gone() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    meniscus.set_clock(5_000);
+    client.roundtrip();
+    a.toplevel.destroy();
+    a.xdg_surface.destroy();
+    a.surface.destroy();
+    client.roundtrip();
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_none());
+    assert_eq!(snap.ghosts, 1, "the drop dries away");
+    assert!(snap.animating);
+    meniscus.set_clock(5_000 + CLOSE_TOTAL as u64 / 2);
+    assert_eq!(meniscus.snapshot().ghosts, 1);
+    meniscus.set_clock(5_000 + CLOSE_TOTAL as u64);
+    let snap = meniscus.snapshot();
+    assert_eq!(snap.ghosts, 0);
+    assert!(!snap.animating);
+}
+
+#[test]
+fn a_bead_closing_leaves_no_ghost() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let a = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    meniscus.set_clock(5_000);
+    // Put it away (Alt+M), then close it.
+    meniscus.key(56 + 8, true);
+    meniscus.key(50 + 8, true);
+    meniscus.key(50 + 8, false);
+    meniscus.key(56 + 8, false);
+    eventually(&meniscus, |s| s.page.is_away(A));
+    client.roundtrip();
+    a.toplevel.destroy();
+    a.xdg_surface.destroy();
+    a.surface.destroy();
+    client.roundtrip();
+    let snap = eventually(&meniscus, |s| s.page.beads().is_empty());
+    assert_eq!(snap.ghosts, 0);
+}
+
+use wayland_client::Proxy;

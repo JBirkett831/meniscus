@@ -41,6 +41,10 @@ pub struct Snapshot {
     pub ring: Option<(crate::model::ring::Ring, Vec<String>)>,
     /// Commands meniscus was asked to start (headless never starts them).
     pub spawned: Vec<Vec<String>>,
+    /// Drops in motion, and how many closed drops are still drying away.
+    pub motions: Vec<(WindowId, crate::model::motion::MotionKind)>,
+    pub ghosts: usize,
+    pub animating: bool,
 }
 
 enum Command {
@@ -54,6 +58,7 @@ enum Command {
     FocusLost,
     AppDirs(Vec<std::path::PathBuf>),
     MemoryFile(std::path::PathBuf),
+    Clock(u64),
     Stop,
 }
 
@@ -157,6 +162,12 @@ impl Headless {
         self.send(Command::MemoryFile(path));
     }
 
+    /// Set the motion clock (ms). From then on time only moves when a test
+    /// moves it.
+    pub fn set_clock(&self, ms: u64) {
+        self.send(Command::Clock(ms));
+    }
+
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
         self.send(Command::FocusLost);
@@ -208,6 +219,13 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 keyboard_focus,
                 ring,
                 spawned: state.spawned.clone(),
+                motions: {
+                    let mut m: Vec<_> = state.motions.iter().map(|(id, m)| (*id, m.kind)).collect();
+                    m.sort_by_key(|(id, _)| *id);
+                    m
+                },
+                ghosts: state.ghosts.len(),
+                animating: state.is_animating(),
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
@@ -222,6 +240,10 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::FocusLost => state.release_all_input(time),
         Command::AppDirs(dirs) => state.app_dirs = dirs,
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
+        Command::Clock(ms) => {
+            state.set_fake_now(ms);
+            state.motion_tick();
+        }
         Command::Stop => state.quit(),
     }
 }
