@@ -7,12 +7,15 @@ use crate::model::{
     motion::{BECOMES_TRAVEL, Motion, MotionKind},
 };
 
-/// A closed window's drop playing its Close motion (water only: the app's
-/// surfaces are gone).
+/// A drop that has left the page but is still on its way out: a closed
+/// window drying away (water only, its surfaces are gone), or a window being
+/// put away shrinking into its bead (its app fading out as it goes).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ghost {
     pub drop: Drop,
     pub motion: Motion,
+    /// The window whose app is drawn inside, while it fades (put away only).
+    pub window: Option<WindowId>,
 }
 
 /// Whether motion is on: `MENISCUS_MOTION=off` turns it off.
@@ -85,12 +88,51 @@ impl MeniscusState {
         }
         if let Some(drop) = self.page.drop(id) {
             let now = self.motion_now();
+            self.ghosts.retain(|g| g.window != Some(id));
             self.ghosts.push(Ghost {
                 drop,
                 motion: Motion::new(MotionKind::Close, now),
+                window: None,
             });
             self.needs_redraw = true;
         }
+    }
+
+    /// `id` was just put away from `drop`: it shrinks into its bead.
+    pub(crate) fn start_put_away(&mut self, id: WindowId, drop: Drop) {
+        self.motions.remove(&id);
+        let Some(to) = self.page.bead_position(id) else {
+            return;
+        };
+        if !self.motion_enabled {
+            return;
+        }
+        let now = self.motion_now();
+        self.ghosts.retain(|g| g.window != Some(id));
+        self.ghosts.push(Ghost {
+            drop,
+            motion: Motion::new(MotionKind::PutAway { to }, now),
+            window: Some(id),
+        });
+        self.needs_redraw = true;
+    }
+
+    /// `id` was just brought back from its bead at `from`: it grows back.
+    pub(crate) fn start_restore(&mut self, id: WindowId, from: Option<crate::model::Point>) {
+        self.ghosts.retain(|g| g.window != Some(id));
+        let (true, Some(from)) = (self.motion_enabled, from) else {
+            return;
+        };
+        let now = self.motion_now();
+        self.motions
+            .insert(id, Motion::new(MotionKind::Restore { from }, now));
+        self.needs_redraw = true;
+    }
+
+    /// Whether `id` is still shrinking into its bead (so the bead itself
+    /// isn't drawn yet).
+    pub fn going_away(&self, id: WindowId) -> bool {
+        self.ghosts.iter().any(|g| g.window == Some(id))
     }
 
     /// Drop finished motions and ghosts; keep redrawing while any remain.

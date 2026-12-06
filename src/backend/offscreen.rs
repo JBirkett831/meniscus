@@ -61,7 +61,7 @@ pub struct FakeWindow {
 
 pub const SCENES: &[&str] = &[
     "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring", "fall", "travel",
-    "close",
+    "close", "away", "back",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -96,6 +96,24 @@ pub fn scene_links(name: &str) -> Links {
                 1,
                 MotionKind::Travel {
                     from: Point::new(560.0, 520.0),
+                },
+            )),
+            ..Links::default()
+        },
+        "away" => Links {
+            motion: Some((
+                1,
+                MotionKind::PutAway {
+                    to: Point::new(1896.0, 1056.0),
+                },
+            )),
+            ..Links::default()
+        },
+        "back" => Links {
+            motion: Some((
+                1,
+                MotionKind::Restore {
+                    from: Point::new(1896.0, 1056.0),
                 },
             )),
             ..Links::default()
@@ -193,7 +211,7 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             at(1560.0, 700.0, 380.0, 240.0, 0.78),
             at(1500.0, 300.0, 240.0, 160.0, 0.82),
         ],
-        "fall" | "travel" | "close" => vec![
+        "fall" | "travel" | "close" | "away" | "back" => vec![
             at(560.0, 520.0, 520.0, 330.0, 0.80),
             at(1300.0, 560.0, 560.0, 350.0, 0.72),
         ],

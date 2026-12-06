@@ -20,6 +20,10 @@ pub enum MotionKind {
     Travel { from: Point },
     /// The drop shrinks to a bead that dries away.
     Close,
+    /// Put away: the drop shrinks into its bead at `to`, the app fading out.
+    PutAway { to: Point },
+    /// Brought back: the bead at `from` grows back into the drop.
+    Restore { from: Point },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,6 +87,11 @@ pub const CLOSE_SHRINK: f64 = 260.0;
 pub const CLOSE_DRY: f64 = 300.0;
 pub const CLOSE_RING: f64 = 600.0;
 pub const CLOSE_TOTAL: f64 = CLOSE_SHRINK + CLOSE_RING;
+// Put away and back (ms).
+pub const PUT_AWAY: f64 = 320.0;
+pub const PUT_AWAY_FADE: f64 = 140.0;
+pub const RESTORE: f64 = 340.0;
+pub const RESTORE_FOCUS: f64 = 140.0;
 
 /// A Fall that gets its wire this soon after starting becomes a Travel.
 pub const BECOMES_TRAVEL: f64 = 300.0;
@@ -156,6 +165,8 @@ impl Motion {
             MotionKind::Fall => FALL_TOTAL.max(FALL_DROP + FALL_RIPPLE),
             MotionKind::Travel { .. } => TRAVEL_TOTAL,
             MotionKind::Close => CLOSE_TOTAL,
+            MotionKind::PutAway { .. } => PUT_AWAY,
+            MotionKind::Restore { .. } => RESTORE,
         }
     }
 
@@ -174,6 +185,8 @@ impl Motion {
             MotionKind::Fall => fall(drop, page, ms),
             MotionKind::Travel { from } => travel(drop, from, ms),
             MotionKind::Close => close(drop, ms),
+            MotionKind::PutAway { to } => put_away(drop, to, ms),
+            MotionKind::Restore { from } => restore(drop, from, ms),
         }
     }
 
@@ -205,7 +218,9 @@ impl Motion {
                     strength: 0.22 * (1.0 - t),
                 }]
             }
-            MotionKind::Travel { .. } => vec![],
+            MotionKind::Travel { .. } | MotionKind::PutAway { .. } | MotionKind::Restore { .. } => {
+                vec![]
+            }
         }
     }
 }
@@ -239,6 +254,36 @@ fn travel(drop: Drop, from: Point, ms: f64) -> Look {
         look.drop = bead_drop(Curve::hanging(from, drop.centre).at(t));
     } else if ms < TRAVEL_RUN + TRAVEL_SWELL {
         look.drop = grow(drop, overshoot(phase(ms, TRAVEL_RUN, TRAVEL_SWELL)));
+    }
+    look
+}
+
+/// Between the drop (t = 0) and a bead at `bead` (t = 1).
+fn towards_bead(drop: Drop, bead: Point, t: f64) -> Drop {
+    let mut d = grow(drop, 1.0 - t);
+    d.centre = Point::new(
+        lerp(drop.centre.x, bead.x, t),
+        lerp(drop.centre.y, bead.y, t),
+    );
+    d
+}
+
+fn put_away(drop: Drop, to: Point, ms: f64) -> Look {
+    let t = ease_in_out(phase(ms, 0.0, PUT_AWAY));
+    Look {
+        drop: towards_bead(drop, to, t),
+        app: 1.0 - ease_out(phase(ms, 0.0, PUT_AWAY_FADE)),
+        water: 1.0,
+        dry: 0.0,
+    }
+}
+
+fn restore(drop: Drop, from: Point, ms: f64) -> Look {
+    let t = ease_out(phase(ms, 0.0, RESTORE));
+    let mut look = Look::at_rest(drop);
+    look.app = ease_in_out(phase(ms, RESTORE - RESTORE_FOCUS, RESTORE_FOCUS));
+    if t < 1.0 {
+        look.drop = towards_bead(drop, from, 1.0 - t);
     }
     look
 }
@@ -398,5 +443,33 @@ mod tests {
         let r = m.rings(drop(), PAGE, (FALL_DROP + 100.0) as u64);
         assert_eq!(r.len(), 1);
         assert!(r[0].radius > drop().outline_half(PAGE).w);
+    }
+
+    #[test]
+    fn putting_away_shrinks_into_the_bead_and_restoring_grows_back() {
+        let bead = Point::new(1800.0, 1000.0);
+        let away = Motion::new(MotionKind::PutAway { to: bead }, 0);
+        let start = away.look(drop(), PAGE, 0);
+        assert_eq!(start.drop, drop());
+        assert_eq!(start.app, 1.0);
+        let end = away.look(drop(), PAGE, PUT_AWAY as u64);
+        assert_eq!(end.drop.centre, bead);
+        assert!(
+            (end.drop.outline_half(PAGE).w * 2.0 - BEAD_SIZE).abs() < 1.0,
+            "a bead"
+        );
+        assert_eq!(end.app, 0.0);
+        let mut last = f64::INFINITY;
+        for ms in steps(PUT_AWAY) {
+            let w = away.look(drop(), PAGE, ms).drop.content.w;
+            assert!(w <= last + 1e-9, "only shrinks");
+            last = w;
+        }
+
+        let back = Motion::new(MotionKind::Restore { from: bead }, 0);
+        let first = back.look(drop(), PAGE, 0);
+        assert_eq!(first.drop.centre, bead);
+        assert_eq!(first.app, 0.0);
+        assert!(back.look(drop(), PAGE, RESTORE as u64).is_rest(&drop()));
     }
 }

@@ -8,7 +8,7 @@ use meniscus::{
     backend::none::Headless,
     model::{
         WindowId,
-        motion::{CLOSE_TOTAL, MotionKind},
+        motion::{CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
     },
     shell::input::BTN_LEFT,
 };
@@ -179,6 +179,8 @@ fn a_bead_closing_leaves_no_ghost() {
     meniscus.key(50 + 8, false);
     meniscus.key(56 + 8, false);
     eventually(&meniscus, |s| s.page.is_away(A));
+    meniscus.set_clock(6_000); // done shrinking into its bead
+    assert_eq!(meniscus.snapshot().ghosts, 0);
     client.roundtrip();
     a.toplevel.destroy();
     a.xdg_surface.destroy();
@@ -215,8 +217,6 @@ fn with_motion_off_nothing_moves_but_opened_drops_still_land_beside() {
     assert_eq!(snap.ghosts, 0, "no drying ghost");
 }
 
-use wayland_client::Proxy;
-
 #[test]
 fn windows_open_without_overlapping() {
     let meniscus = Headless::start();
@@ -244,3 +244,45 @@ fn windows_open_without_overlapping() {
         }
     }
 }
+
+#[test]
+fn putting_away_shrinks_into_the_bead_and_bringing_back_grows() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(0);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    meniscus.set_clock(5_000);
+    // Alt+M
+    meniscus.key(56 + 8, true);
+    meniscus.key(50 + 8, true);
+    meniscus.key(50 + 8, false);
+    meniscus.key(56 + 8, false);
+    let snap = eventually(&meniscus, |s| s.page.is_away(A));
+    assert!(
+        snap.page.drop(A).is_none(),
+        "already away for clicks and focus"
+    );
+    assert_eq!(snap.ghosts, 1, "but still shrinking into its bead");
+    assert!(snap.animating);
+    meniscus.set_clock(5_000 + PUT_AWAY as u64);
+    let snap = meniscus.snapshot();
+    assert_eq!(snap.ghosts, 0);
+    assert!(!snap.animating);
+
+    // Click the bead: it grows back from where the bead is.
+    let bead = snap.page.bead_position(A).unwrap();
+    meniscus.pointer_motion(bead.x, bead.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    eventually(&meniscus, |s| !s.page.is_away(A));
+    assert_eq!(
+        kind_of(&meniscus, A),
+        Some(MotionKind::Restore { from: bead })
+    );
+    meniscus.set_clock(5_000 + PUT_AWAY as u64 + RESTORE as u64);
+    assert!(!meniscus.snapshot().animating);
+}
+
+use wayland_client::Proxy;

@@ -32,6 +32,15 @@ pub const PAGE: Color32F = Color32F::new(
     1.0,
 );
 
+/// Physical position of a logical point.
+fn physical(
+    p: crate::model::Point,
+    scale: f64,
+) -> smithay::utils::Point<i32, smithay::utils::Physical> {
+    smithay::utils::Point::<f64, smithay::utils::Logical>::from((p.x, p.y))
+        .to_physical_precise_round(scale)
+}
+
 /// A drop's shader elements, reused while the drop doesn't change so the
 /// damage tracker knows nothing needs redrawing.
 pub(crate) struct CachedDrop {
@@ -44,6 +53,80 @@ pub(crate) struct CachedDrop {
 pub(crate) type CachedWire = ((crate::model::Curve, u64), Vec<PixelShaderElement>);
 
 impl MeniscusState {
+    /// An app's own surfaces for a drop that really is `drop` but looks like
+    /// `shown` right now: faded by `alpha`, clipped to `shown`, grown with it
+    /// about the centre and moved with it (or, in a mini view, shrunk into
+    /// it as before).
+    #[allow(clippy::too_many_arguments)]
+    fn app_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        shaders: Option<&DropShaders>,
+        window: &smithay::desktop::Window,
+        drop: Drop,
+        shown: Drop,
+        alpha: f32,
+        mini: Option<f64>,
+        scale: f64,
+    ) -> Vec<MeniscusElement> {
+        let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) else {
+            return Vec::new();
+        };
+        if alpha <= 0.0 {
+            return Vec::new();
+        }
+        let page = self.page.size();
+        let origin = drop.content_origin();
+        let loc = smithay::utils::Point::<i32, smithay::utils::Logical>::from((
+            origin.x.round() as i32,
+            origin.y.round() as i32,
+        )) - window.geometry().loc;
+        let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = render_elements_from_surface_tree(
+            renderer,
+            &surface,
+            loc.to_f64().to_physical_precise_round(scale),
+            Scale::from(scale),
+            alpha,
+            Kind::Unspecified,
+        );
+        let clipped = app.into_iter().map(|e| match shaders {
+            Some(shaders) => shaders.clip(e, &shown, page, scale),
+            None => ClippedSurface::new(e, None, &shown, page, scale),
+        });
+        if let Some(mini) = mini {
+            // Live mini view: the app keeps its minimum size and is drawn
+            // shrunk into the drop, around the content's corner.
+            let o = physical(origin, scale);
+            return clipped
+                .map(|e| MeniscusElement::Scaled(RescaleRenderElement::from_element(e, o, mini)))
+                .collect();
+        }
+        let swell =
+            ((shown.content.w / drop.content.w) * (shown.content.h / drop.content.h)).sqrt();
+        let shift = physical(
+            crate::model::Point::new(
+                shown.centre.x - drop.centre.x,
+                shown.centre.y - drop.centre.y,
+            ),
+            scale,
+        );
+        if shift.x == 0 && shift.y == 0 && (swell - 1.0).abs() <= 1e-3 {
+            return clipped.map(MeniscusElement::Surface).collect();
+        }
+        let c = physical(drop.centre, scale);
+        clipped
+            .map(|e| {
+                MeniscusElement::Moved(
+                    smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
+                        RescaleRenderElement::from_element(e, c, swell),
+                        shift,
+                        smithay::backend::renderer::element::utils::Relocate::Relative,
+                    ),
+                )
+            })
+            .collect()
+    }
+
     /// Everything to draw, topmost first (the order Smithay's damage tracker wants).
     pub fn render_elements(
         &mut self,
@@ -86,6 +169,19 @@ impl MeniscusState {
                     elements.push(MeniscusElement::Shader(
                         shaders.over(&look.drop, page, scale, water),
                     ));
+                    // A window being put away shows its app as it fades.
+                    if let Some(window) = ghost.window.and_then(|id| self.window(id).cloned()) {
+                        elements.extend(self.app_elements(
+                            renderer,
+                            Some(shaders),
+                            &window,
+                            ghost.drop,
+                            look.drop,
+                            look.app as f32,
+                            None,
+                            scale,
+                        ));
+                    }
                     elements.push(MeniscusElement::Shader(
                         shaders.under(&look.drop, page, scale, water),
                     ));
@@ -95,6 +191,9 @@ impl MeniscusState {
         // Then beads.
         if let Some(shaders) = &shaders {
             for id in self.page.beads() {
+                if self.going_away(id) {
+                    continue; // still shrinking into it
+                }
                 if let Some(at) = self.page.bead_position(id) {
                     elements.push(MeniscusElement::Shader(shaders.bead(at, scale)));
                 }
@@ -164,49 +263,16 @@ impl MeniscusState {
             if let Some((_, over)) = &cached {
                 elements.push(MeniscusElement::Shader(over.clone()));
             }
-            let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = match &surface {
-                Some(surface) if app_alpha > 0.0 => render_elements_from_surface_tree(
-                    renderer,
-                    surface,
-                    location,
-                    Scale::from(scale),
-                    app_alpha,
-                    Kind::Unspecified,
-                ),
-                _ => Vec::new(),
-            };
-            // Clipped to the drop as it looks now.
-            let app = app.into_iter().map(|e| match &shaders {
-                Some(shaders) => shaders.clip(e, &shown, page, scale),
-                None => ClippedSurface::new(e, None, &shown, page, scale),
-            });
-            // Swelling: the app grows with its drop, around the drop's centre.
-            let swell =
-                ((shown.content.w / drop.content.w) * (shown.content.h / drop.content.h)).sqrt();
-            match mini {
-                None if (swell - 1.0).abs() > 1e-3 => {
-                    let c = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
-                        drop.centre.x,
-                        drop.centre.y,
-                    ))
-                    .to_physical_precise_round(scale);
-                    elements.extend(app.map(|e| {
-                        MeniscusElement::Scaled(RescaleRenderElement::from_element(e, c, swell))
-                    }));
-                }
-                Some(mini) => {
-                    // Live mini view: the app keeps its minimum size and is
-                    // drawn shrunk into the drop, around the content's corner.
-                    let o = drop.content_origin();
-                    let origin =
-                        smithay::utils::Point::<f64, smithay::utils::Logical>::from((o.x, o.y))
-                            .to_physical_precise_round(scale);
-                    elements.extend(app.map(|e| {
-                        MeniscusElement::Scaled(RescaleRenderElement::from_element(e, origin, mini))
-                    }));
-                }
-                None => elements.extend(app.map(MeniscusElement::Surface)),
-            }
+            elements.extend(self.app_elements(
+                renderer,
+                shaders.as_ref(),
+                &window,
+                drop,
+                shown,
+                app_alpha,
+                mini,
+                scale,
+            ));
             if let Some((under, _)) = cached {
                 elements.push(MeniscusElement::Shader(under));
             }

@@ -115,6 +115,15 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
     placement rule the owner hasn't seen yet.
   - The test harness had a timing race that motion exposed. Simulated input now
     waits until meniscus has handled it.
+- **Owner's second round of feedback:**
+  - *Windows mustn't overlap while opening.* New windows now open in free space
+    (5350815). That means the middle, a spot beside the opener, or the remembered
+    spot, else the nearest free one. They shrink to 30% if they must, and overlap
+    only if even that fails.
+  - *Putting away should shrink rather than vanish.* The drop now shrinks and slides
+    into its bead in 320 ms while its app fades out. A bead brought back grows into
+    its drop in 340 ms. The growing back was my addition, for symmetry.
+    Strips: `away-strip.png`, `back-strip.png`.
 - **Film strips** in `docs/screenshots/m4/` (fall, travel, close), made with
   `meniscus --backend offscreen --scene fall --at MS` at several moments.
 - **Found by a test:** the Fall's ripple outlasted the Fall (910 ms against 720 ms),

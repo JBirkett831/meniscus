@@ -527,7 +527,11 @@ impl MeniscusState {
     /// Put a drop away as a bead. Its app is told it is suspended and gets
     /// no more frame callbacks, so it stops drawing.
     pub fn put_away(&mut self, id: WindowId) {
+        let Some(drop) = self.page.drop(id) else {
+            return;
+        };
         if self.page.put_away(id) {
+            self.start_put_away(id, drop);
             tracing::info!(?id, "put away");
             self.set_suspended(id, true);
             self.needs_redraw = true;
@@ -539,7 +543,9 @@ impl MeniscusState {
 
     /// Bring a bead back as its drop, where it was, on top and focused.
     pub fn restore(&mut self, id: WindowId) {
+        let from = self.page.bead_position(id);
         if self.page.restore(id) {
+            self.start_restore(id, from);
             tracing::info!(?id, "brought back");
             self.set_suspended(id, false);
             self.needs_redraw = true;

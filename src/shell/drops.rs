@@ -44,6 +44,8 @@ smithay::backend::renderer::element::render_elements! {
     Surface=ClippedSurface,
     /// The same, shrunk into a mini view.
     Scaled=RescaleRenderElement<ClippedSurface>,
+    /// The same, also shifted (an app sliding with its drop into a bead).
+    Moved=smithay::backend::renderer::element::utils::RelocateRenderElement<RescaleRenderElement<ClippedSurface>>,
     /// Text (the half-ring's names).
     Text=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Shader=PixelShaderElement,
