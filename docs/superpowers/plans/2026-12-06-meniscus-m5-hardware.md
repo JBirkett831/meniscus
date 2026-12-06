@@ -94,15 +94,15 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 - [x] **Step 1:** libseat session; udev for GPUs and monitors (hotplug); DRM/KMS and GBM for each connected monitor (its own `OutputDamageTracker`, VBlank-paced frames); libinput for keyboard, touchpad and mouse, including touchpad scroll and two-finger gestures; VT switching (Ctrl+Alt+F1…F6); keyboard layout from `XKB_DEFAULT_LAYOUT`.
 - [x] **Step 2:** a panic hook and signal handling that hand the devices back to the console on any exit.
-- [ ] **Step 3:** **owner run:** install the dev login entry (README), log out, and pick "meniscus (dev build)". Claude reads the log afterwards from a file. Then check:
+- [x] **Step 3:** **owner run:** install the dev login entry (README), log out, and pick "meniscus (dev build)". Claude reads the log afterwards from a file. Then check:
   - The screen shows.
   - Input works.
   - The touchpad scrolls and resizes.
   - Super shortcuts work.
   - Super+Shift+E returns to the login screen.
   - An external monitor, if one is to hand.
-- [ ] **Step 4:** frame time on the Mac at its native resolution: 10 drops under 4 ms (the spec's risk about shaders on the Asahi GPU).
-- [ ] **Step 5:** gates (the tty backend is built and unit tested in CI; it can't run there), commit.
+- [x] **Step 4:** frame time on the Mac at its native resolution: 10 drops under 4 ms (the spec's risk about shaders on the Asahi GPU).
+- [x] **Step 5:** gates (the tty backend is built and unit tested in CI; it can't run there), commit.
 
 ### Task 8: Packaging
 
@@ -178,3 +178,4 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 - **Owner run, 2026-12-06 15:20 ("it crashed"):** it didn't crash. The screen was black and the owner pressed the power key; meniscus didn't hold logind's power-key lock, so the Mac powered off.
   - The black screen was probably the idle lock: `swaylock -c 000000` is pure black until you type. The ring now always shows (`--indicator-idle-visible -F`).
   - As the session, meniscus now holds the `handle-power-key` lock (a `systemd-inhibit` helper), and the power key sleeps the Mac.
+- **Owner run, 2026-12-06 15:39 (1302af9 + 37c8fce), Task 7 Step 3 passed:** the owner did the checks (screen, input, touchpad scroll/resize, Super shortcuts, Super+Shift+E back to the login screen). From the log: one monitor (eDP-1, 2560×1600, scale 2) on its own page; the power key suspended the Mac and locked it, and swaylock unlocked on wake; Super+Shift+E stopped the session cleanly. Frame draw time on the real screen: median 0.5–0.6 ms (the 4 ms target is met). No external monitor yet. Harmless leftover: on exit Smithay can't restore the old screen state (EACCES, the session is no longer active), and the login screen takes the screen back anyway.
