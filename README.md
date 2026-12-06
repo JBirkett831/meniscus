@@ -51,6 +51,25 @@ Apps that open other apps are wired to them automatically, and so are dialogs
 to their windows. Each app's drop opens where it was last time (kept in
 `~/.local/state/meniscus/drops`).
 
+## Run on the real screen (testing)
+
+From a spare text console (Ctrl+Alt+F3), log in and run:
+
+```
+cargo run --release -- --backend tty kitty
+```
+
+meniscus takes over that console's screen; Plasma keeps running on its own
+console. **Super** is the modifier here (Super+Return, Super+Space, …).
+Super+Shift+E quits back to the text console, and Ctrl+Alt+F1…F12 switch
+consoles at any time. The log goes to `~/.local/state/meniscus/meniscus.log`.
+`MENISCUS_SCALE=2` overrides the scale it picks from the screen's pixel
+density.
+
+As a login session, Safyre's "Safyre (meniscus preview)" entry runs
+`meniscus --backend tty --session`, which also starts X11 apps
+(xwayland-satellite), notifications (mako) and idle locking (swayidle).
+
 ## Checks
 
 ```

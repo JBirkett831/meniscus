@@ -46,37 +46,37 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ### Task 2: Session lock, idle
 
-- [ ] **Step 1:** failing tests:
+- [x] **Step 1:** failing tests:
   - A lock client locks (ext-session-lock).
   - Its surface is the only thing drawn and gets all input. Apps get nothing.
   - Unlock restores everything.
   - A lock client that dies leaves the screen locked and blank.
   - Idle notify fires after the timeout without input, and input resets it.
   - Idle inhibit (a video playing) stops it.
-- [ ] **Step 2:** implement with Smithay's `session_lock`, `idle_notify` and `idle_inhibit`.
-- [ ] **Step 3:** live check nested with swaylock and swayidle. Gates, commit.
+- [x] **Step 2:** implement with Smithay's `session_lock`, `idle_notify` and `idle_inhibit`.
+- [x] **Step 3:** live check nested with swaylock and swayidle. Gates, commit.
 
 ### Task 3: Cursor and pointer extras
 
-- [ ] **Step 1:** draw the cursor ourselves: classic `wl_pointer.set_cursor` surfaces, the cursor-shape protocol, and an xcursor theme (Adwaita, scaled), hidden when an app hides it. (Nested, the host draws its own cursor, so this is turned on only on the hardware and in a test mode.)
-- [ ] **Step 2:** pointer constraints and relative pointer (Blender, games). Tests for lock/confine while the pointer is over the app.
-- [ ] **Step 3:** gates, commit.
+- [x] **Step 1:** draw the cursor ourselves: classic `wl_pointer.set_cursor` surfaces, the cursor-shape protocol, and an xcursor theme (Adwaita, scaled), hidden when an app hides it. (Nested, the host draws its own cursor, so this is turned on only on the hardware and in a test mode.)
+- [x] **Step 2:** pointer constraints and relative pointer (Blender, games). Tests for lock/confine while the pointer is over the app.
+- [x] **Step 3:** gates, commit.
 
 ### Task 4: Screencopy (screen sharing)
 
-- [ ] **Step 1:** implement `zwlr_screencopy_manager_v1` (shm and dmabuf copies of an output, with damage) using `wayland-protocols-wlr`.
-- [ ] **Step 2:** a headless test where a client asks for a frame and gets the page's pixels.
-- [ ] **Step 3:** live check nested with `grim` if installed. In Task 9: a browser sharing the screen through `xdg-desktop-portal-wlr` (owner installs it). Gates, commit.
+- [x] **Step 1:** implement `zwlr_screencopy_manager_v1` (shm and dmabuf copies of an output, with damage) using `wayland-protocols-wlr`.
+- [x] **Step 2:** a headless test where a client asks for a frame and gets the page's pixels.
+- [x] **Step 3:** live check nested with `grim` if installed. In Task 9: a browser sharing the screen through `xdg-desktop-portal-wlr` (owner installs it). Gates, commit.
 
 ### Task 5: X11 apps and session environment
 
-- [ ] **Step 1:** `--session` mode:
+- [x] **Step 1:** `--session` mode:
   - Start `xwayland-satellite` and set `DISPLAY` for apps.
   - Export `WAYLAND_DISPLAY` and the other variables to the D-Bus and systemd user environments, so portals and services find meniscus.
   - Start mako and swayidle.
   - Stop them all on exit.
-- [ ] **Step 2:** tests: the child environment and the start/stop order (with stand-in programs).
-- [ ] **Step 3:** gates, commit.
+- [x] **Step 2:** tests: the child environment and the start/stop order (with stand-in programs).
+- [x] **Step 3:** gates, commit.
 
 ### Task 6: Many pages (pure model)
 
@@ -92,8 +92,8 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ### Task 7: The hardware backend (`--backend tty`)
 
-- [ ] **Step 1:** libseat session; udev for GPUs and monitors (hotplug); DRM/KMS and GBM for each connected monitor (its own `OutputDamageTracker`, VBlank-paced frames); libinput for keyboard, touchpad and mouse, including touchpad scroll and two-finger gestures; VT switching (Ctrl+Alt+F1…F6); keyboard layout from `XKB_DEFAULT_LAYOUT`.
-- [ ] **Step 2:** a panic hook and signal handling that hand the devices back to the console on any exit.
+- [x] **Step 1:** libseat session; udev for GPUs and monitors (hotplug); DRM/KMS and GBM for each connected monitor (its own `OutputDamageTracker`, VBlank-paced frames); libinput for keyboard, touchpad and mouse, including touchpad scroll and two-finger gestures; VT switching (Ctrl+Alt+F1…F6); keyboard layout from `XKB_DEFAULT_LAYOUT`.
+- [x] **Step 2:** a panic hook and signal handling that hand the devices back to the console on any exit.
 - [ ] **Step 3:** **owner run:** from Ctrl+Alt+F3, log in on the console and run `meniscus --backend tty -- kitty`. Claude reads the log afterwards from a file. Then check:
   - The screen shows.
   - Input works.
@@ -127,6 +127,32 @@ Everything from M1–M4 still applies, including the accepted look and motion. A
 
 ## Progress notes
 
+- **Order changed:** Task 7 (the hardware backend) came before Task 6 (many monitors),
+  because the owner's console test needs Task 7, and the MacBook's own screen is one
+  monitor. Until Task 6 the hardware backend drives the first connected monitor only.
+- **Changed from the plan, for safety:** packaging (Task 8) does **not** switch the
+  "Safyre" session yet. COPR builds from `main` and the owner's next `dnf upgrade`
+  installs the result, so "Safyre" would have become an untested meniscus. Instead
+  `safyre-session` (0.1.0-2) adds a third entry, **"Safyre (meniscus preview)"**
+  (`safyre-session --meniscus`). "Safyre" stays niri until Task 9 passes, then the
+  names swap. All six lockstep Safyre packages move to release 2 together, because
+  they require each other at exactly the same version-release.
+- **Task 2 done:**
+  - Lock screen: while locked only the lock surface is drawn (over black) and it gets all input; apps get nothing, and shortcuts are off. A lock client that dies leaves the screen locked and black.
+  - Idle notify and idle inhibit.
+  - Checked live with swaylock.
+- **Task 3 done:**
+  - meniscus draws the pointer: an app's cursor surface or an Adwaita cursor by name. This is off when nested.
+  - Pointer lock and confine, and relative motion.
+  - The cursor was checked offscreen with `MENISCUS_DRAW_CURSOR=1`.
+- **Task 4 done:**
+  - wlr-screencopy v3 (shm), checked live with grim.
+  - Writing into the client's shm buffer needs one `unsafe` call. Flagged for the owner, with the other four (offscreen ×2, tty ×2).
+- **Task 5 done:** `--session` (helpers, environment, cleanup). It is refused when nested.
+- **Task 7, steps 1–2 done; not yet run on the Mac:**
+  - The hardware backend: libseat, udev, DRM output manager, libinput, and console switching.
+  - The log goes to a file, and crashes are logged too.
+  - It was not run from inside Plasma: there, libseat could take the screen and input devices away from Plasma.
 - **Task 1 done:**
   - Layer surfaces map, get their size, and draw and take input above (or below) the drops.
   - Clicking one that wants the keyboard gives it the keyboard, and clicking a drop takes it back. That second part was a bug the tests found.
