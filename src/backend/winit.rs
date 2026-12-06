@@ -9,7 +9,6 @@ use std::{
 
 use smithay::{
     backend::{
-        egl::EGLDevice,
         input::{
             AbsolutePositionEvent, Axis, AxisSource, Event, InputEvent, KeyState, KeyboardKeyEvent,
             PointerAxisEvent, PointerButtonEvent,
@@ -24,7 +23,6 @@ use smithay::{
         winit::{dpi::LogicalSize, window::Window as WinitWindow},
     },
     utils::Transform,
-    wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
 use crate::{
@@ -158,39 +156,14 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Let apps hand meniscus GPU buffers directly (linux-dmabuf). Without this,
-/// apps that draw with the GPU (kitty, Firefox, VS Code) fail to start their
-/// graphics. The feedback tells them which GPU meniscus renders on.
+/// Let apps hand meniscus GPU buffers directly (linux-dmabuf), checked
+/// against the winit window's renderer.
 fn enable_dmabuf(
     state: &mut MeniscusState,
     display: &Display<MeniscusState>,
     backend: &Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
 ) {
-    let mut b = backend.borrow_mut();
-    let formats = b.renderer().dmabuf_formats();
-    let node = EGLDevice::device_for_display(b.renderer().egl_context().display())
-        .ok()
-        .and_then(|device| device.try_get_render_node().ok().flatten());
-    let feedback = node.and_then(|node| {
-        DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
-            .build()
-            .ok()
-    });
-    let dh = display.handle();
-    match feedback {
-        Some(feedback) => {
-            state
-                .dmabuf_state
-                .create_global_with_default_feedback::<MeniscusState>(&dh, &feedback);
-        }
-        None => {
-            tracing::warn!("no GPU render node found; offering dmabuf without feedback");
-            state
-                .dmabuf_state
-                .create_global::<MeniscusState>(&dh, formats);
-        }
-    }
-    drop(b);
+    state.advertise_dmabuf(display, backend.borrow_mut().renderer());
     let backend = backend.clone();
     state.dmabuf_importer = Some(Box::new(move |dmabuf| {
         backend

@@ -10,6 +10,10 @@ pub mod spawn;
 use std::{collections::HashMap, ffi::OsString, time::Instant};
 
 use smithay::{
+    backend::{
+        egl::EGLDevice,
+        renderer::{ImportDma, gles::GlesRenderer},
+    },
     desktop::{PopupManager, Window, WindowSurfaceType, space::SpaceElement},
     input::{Seat, SeatState, keyboard::XkbConfig},
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
@@ -22,7 +26,8 @@ use smithay::{
     wayland::seat::WaylandFocus,
     wayland::{
         compositor::{CompositorState, send_surface_state, with_states},
-        dmabuf::DmabufState,
+        dmabuf::{DmabufFeedbackBuilder, DmabufState},
+        fractional_scale::{FractionalScaleManagerState, with_fractional_scale},
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::{
@@ -31,6 +36,7 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
     },
 };
@@ -68,6 +74,8 @@ pub struct MeniscusState {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub xdg_activation_state: XdgActivationState,
+    pub viewporter_state: ViewporterState,
+    pub fractional_scale_state: FractionalScaleManagerState,
     pub popups: PopupManager,
     /// GPU buffer sharing (linux-dmabuf). Only the winit backend creates the
     /// global; the headless backend has no GPU.
@@ -176,6 +184,8 @@ impl MeniscusState {
             data_device_state: DataDeviceState::new::<Self>(&dh),
             primary_selection_state: PrimarySelectionState::new::<Self>(&dh),
             xdg_activation_state: XdgActivationState::new::<Self>(&dh),
+            viewporter_state: ViewporterState::new::<Self>(&dh),
+            fractional_scale_state: FractionalScaleManagerState::new::<Self>(&dh),
             popups: PopupManager::default(),
             dmabuf_state: DmabufState::new(),
             dmabuf_importer: None,
@@ -416,12 +426,24 @@ impl MeniscusState {
         let acked = toplevel.current_state().size.map(|s| (s.w, s.h));
         let requested = self.requested.get(&id).copied();
         let app_i = (app.w.round() as i32, app.h.round() as i32);
-        let caught_up = requested.is_none() || acked == requested;
+        // Follow the app only once it has answered a size we asked for. Right
+        // after it appears we haven't asked yet; its first size is ignored and
+        // the next frame asks for the drop's size.
+        let caught_up = requested.is_some() && acked == requested;
+        tracing::debug!(
+            ?id,
+            ?app_i,
+            ?acked,
+            ?requested,
+            geometry = ?window.geometry(),
+            bbox = ?window.bbox(),
+            content = ?self.page.drop(id).map(|d| d.content),
+            "app committed"
+        );
         if caught_up && requested != Some(app_i) && self.mini_scale(id).is_none() {
             let content = self.page.drop(id).map(|d| d.content);
             if content.map(|c| (c.w.round() as i32, c.h.round() as i32)) != Some(app_i) {
                 self.page.set_content(id, app);
-                self.requested.insert(id, app_i);
                 self.needs_redraw = true;
             }
         }
@@ -516,12 +538,43 @@ impl MeniscusState {
     /// only sends what changed.
     pub fn update_surface_outputs(&self) {
         let scale = self.output.current_scale().integer_scale();
+        let fractional_scale = self.output.current_scale().fractional_scale();
         let transform = self.output.current_transform();
         for (_, window) in &self.windows {
             window.output_enter(&self.output, window.bbox());
             window.with_surfaces(|surface, data| {
                 send_surface_state(surface, data, scale, transform);
+                with_fractional_scale(data, |fractional| {
+                    fractional.set_preferred_scale(fractional_scale);
+                });
             });
+        }
+    }
+
+    /// Offer apps GPU buffer sharing (linux-dmabuf) for buffers `renderer`
+    /// can use. Without it, apps that draw with the GPU (kitty, Firefox,
+    /// VS Code) can't start their graphics. The feedback tells them which
+    /// GPU meniscus renders on. The backend sets `dmabuf_importer`.
+    pub fn advertise_dmabuf(&mut self, display: &Display<Self>, renderer: &GlesRenderer) {
+        let formats = renderer.dmabuf_formats();
+        let node = EGLDevice::device_for_display(renderer.egl_context().display())
+            .ok()
+            .and_then(|device| device.try_get_render_node().ok().flatten());
+        let feedback = node.and_then(|node| {
+            DmabufFeedbackBuilder::new(node.dev_id(), formats.clone())
+                .build()
+                .ok()
+        });
+        let dh = display.handle();
+        match feedback {
+            Some(feedback) => {
+                self.dmabuf_state
+                    .create_global_with_default_feedback::<Self>(&dh, &feedback);
+            }
+            None => {
+                tracing::warn!("no GPU render node found; offering dmabuf without feedback");
+                self.dmabuf_state.create_global::<Self>(&dh, formats);
+            }
         }
     }
 

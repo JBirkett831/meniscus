@@ -2,14 +2,19 @@
 //! a PNG, or times many frames of it. Used to check how drops look and how
 //! fast they draw, even when no display is available.
 
-use std::{path::Path, time::Instant};
+use std::{
+    cell::RefCell,
+    path::Path,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
         allocator::Fourcc,
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, ExportMem, Offscreen,
+            Bind, ExportMem, ImportDma, Offscreen,
             damage::OutputDamageTracker,
             element::{
                 Kind,
@@ -18,12 +23,19 @@ use smithay::{
             gles::{GlesRenderer, GlesTexture},
         },
     },
+    reexports::{calloop::EventLoop, wayland_server::Display},
     utils::{Rectangle, Transform},
 };
 
 use crate::{
-    model::{Point, Size, drop::Drop},
+    cli::Args,
+    model::{
+        Point, Size,
+        bindings::{Bindings, Modifier},
+        drop::Drop,
+    },
     shell::{
+        MeniscusState,
         drops::{DropShaders, MeniscusElement},
         render::PAGE,
     },
@@ -187,5 +199,71 @@ fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), Box<dyn std
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(rgba)?;
+    Ok(())
+}
+
+/// Run meniscus for real but without a window: apps can connect (and
+/// `args.startup` is started), everything is drawn offscreen, and after
+/// `args.shot_after` seconds the page is saved to `args.out` and meniscus
+/// stops. This is how to look at real apps in drops without a screen.
+pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let scale = args.scale;
+    let (w, h) = ((1920.0 * scale) as i32, (1080.0 * scale) as i32);
+    let renderer = Rc::new(RefCell::new(gpu_renderer()?));
+    let mut event_loop = EventLoop::<MeniscusState>::try_new()?;
+    let mut display = Display::<MeniscusState>::new()?;
+    let mut state = MeniscusState::new(
+        &mut event_loop,
+        &mut display,
+        Bindings::new(Modifier::Alt),
+        (w, h),
+        true,
+    )?;
+    state.set_output_mode((w, h), scale);
+    state.advertise_dmabuf(&display, &renderer.borrow());
+    let importer = renderer.clone();
+    state.dmabuf_importer = Some(Box::new(move |dmabuf| {
+        importer.borrow_mut().import_dmabuf(dmabuf, None).is_ok()
+    }));
+    if let Some(name) = &state.socket_name {
+        tracing::info!(socket = ?name, "apps can connect with WAYLAND_DISPLAY set to this");
+    }
+    if !args.startup.is_empty() {
+        state.spawn(&args.startup);
+    }
+
+    let mut texture: GlesTexture = renderer
+        .borrow_mut()
+        .create_buffer(Fourcc::Abgr8888, (w, h).into())?;
+    let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
+    let deadline = Instant::now() + Duration::from_secs_f64(args.shot_after.unwrap_or(0.0));
+    let mut last_frame = Instant::now();
+    loop {
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
+        state.dispatch(&mut display);
+        let done = Instant::now() >= deadline || !state.running;
+        // Pretend to be a 60 Hz screen.
+        if (state.needs_redraw && last_frame.elapsed() >= Duration::from_millis(16)) || done {
+            last_frame = Instant::now();
+            let mut guard = renderer.borrow_mut();
+            let r: &mut GlesRenderer = &mut guard;
+            let mut fb = r.bind(&mut texture)?;
+            let elements = state.render_elements(r, scale);
+            let result = damage.render_output(r, &mut fb, 0, &elements, PAGE)?;
+            result.sync.wait()?;
+            if done {
+                let mapping =
+                    r.copy_framebuffer(&fb, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
+                let pixels = r.map_texture(&mapping)?.to_vec();
+                write_png(Path::new(&args.out), w as u32, h as u32, &pixels)?;
+                tracing::info!(out = %args.out, "saved");
+                break;
+            }
+            drop(fb);
+            drop(guard);
+            state.send_frames();
+            state.dispatch(&mut display);
+        }
+    }
     Ok(())
 }

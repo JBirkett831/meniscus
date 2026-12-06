@@ -4,9 +4,9 @@ use std::os::fd::OwnedFd;
 
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
-    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_primary_selection, delegate_seat, delegate_shm, delegate_xdg_activation,
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_fractional_scale,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_shm, delegate_viewporter,
+    delegate_xdg_activation, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
         find_popup_root_surface, get_popup_toplevel_coords,
@@ -31,6 +31,7 @@ use smithay::{
             is_sync_subsurface,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
         selection::{
             SelectionHandler,
@@ -362,6 +363,13 @@ impl PrimarySelectionHandler for MeniscusState {
 
 impl OutputHandler for MeniscusState {}
 
+impl FractionalScaleHandler for MeniscusState {
+    /// Apps that can draw at fractional scales are told the output's scale.
+    fn new_fractional_scale(&mut self, _surface: WlSurface) {
+        self.update_surface_outputs();
+    }
+}
+
 impl XdgActivationHandler for MeniscusState {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.xdg_activation_state
@@ -397,3 +405,5 @@ delegate_data_device!(MeniscusState);
 delegate_primary_selection!(MeniscusState);
 delegate_output!(MeniscusState);
 delegate_xdg_activation!(MeniscusState);
+delegate_viewporter!(MeniscusState);
+delegate_fractional_scale!(MeniscusState);

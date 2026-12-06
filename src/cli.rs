@@ -20,6 +20,9 @@ pub struct Args {
     pub out: String,
     pub scale: f64,
     pub bench: Option<usize>,
+    /// Offscreen only: run for real (apps can connect) and save a PNG of the
+    /// page after this many seconds.
+    pub shot_after: Option<f64>,
 }
 
 /// Parse arguments (without the program name).
@@ -30,6 +33,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut out = "meniscus.png".to_string();
     let mut scale = 1.0;
     let mut bench = None;
+    let mut shot_after = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -59,6 +63,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                         .ok_or("--bench needs a frame count")?,
                 )
             }
+            "--shot-after" => {
+                shot_after = Some(
+                    iter.next()
+                        .and_then(|v| v.parse().ok())
+                        .filter(|v: &f64| *v >= 0.0)
+                        .ok_or("--shot-after needs a number of seconds")?,
+                )
+            }
             "-h" | "--help" => return Err(usage()),
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
@@ -70,12 +82,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         out,
         scale,
         bench,
+        shot_after,
     })
 }
 
 pub fn usage() -> String {
     "usage: meniscus [--backend winit] [-- <command to start>]\n       \
-     meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES]"
+     meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES]\n       \
+     meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
         .into()
 }
 

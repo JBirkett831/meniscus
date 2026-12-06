@@ -138,6 +138,14 @@ impl Client {
     }
 
     pub fn attach_buffer(&mut self, surface: &WlSurface, w: i32, h: i32) {
+        self.commit_buffer(surface, w, h);
+        self.roundtrip();
+        self.roundtrip();
+    }
+
+    /// Attach a buffer and commit, without reading anything from meniscus
+    /// (so no configure is seen or acked in between).
+    pub fn commit_buffer(&mut self, surface: &WlSurface, w: i32, h: i32) {
         let size = (w * h * 4) as usize;
         let path = std::env::temp_dir().join(format!(
             "meniscus-test-{}-{}",
@@ -159,8 +167,7 @@ impl Client {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, w, h);
         surface.commit();
-        self.roundtrip();
-        self.roundtrip();
+        self.conn.flush().expect("flush");
     }
 
     pub fn popup(&mut self, parent: &Toplevel) -> (WlSurface, XdgSurface, XdgPopup) {

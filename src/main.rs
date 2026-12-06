@@ -20,6 +20,7 @@ fn main() {
 
     let result = match args.backend {
         BackendKind::Winit => backend::winit::run(&args),
+        BackendKind::Offscreen if args.shot_after.is_some() => backend::offscreen::live(&args),
         BackendKind::Offscreen => match args.bench {
             Some(frames) => backend::offscreen::bench(&args.scene, frames).map(|(median, p95)| {
                 println!(

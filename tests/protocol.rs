@@ -483,3 +483,28 @@ fn alt_f_spreads_into_a_puddle_and_back() {
     let back = meniscus.snapshot().page.drop(id).unwrap();
     assert_eq!(back.content.w, WIN_W as f64);
 }
+
+#[test]
+fn a_big_app_is_capped_and_asked_to_shrink_not_followed() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let t = client.unmapped_toplevel();
+    client.state.configure_sizes.clear();
+    // The app draws twice at its own size before it reads our request
+    // (Firefox does this). Note: the headless backend answers with a frame
+    // right away, so this doesn't recreate the exact race seen with Firefox
+    // on a real 60 Hz screen; the live Firefox screenshot covers that.
+    client.commit_buffer(&t.surface, 2000, 1000);
+    client.commit_buffer(&t.surface, 2000, 1000);
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    let content = snap.page.drop(id).unwrap().content;
+    let cap = 1080.0 * meniscus::model::NEW_DROP_MAX;
+    assert!(
+        content.h <= cap + 0.01,
+        "drop must stay capped: {content:?}"
+    );
+    client.roundtrip();
+    let asked = *client.state.configure_sizes.last().expect("a size request");
+    assert_eq!(asked, (content.w.round() as i32, content.h.round() as i32));
+}
