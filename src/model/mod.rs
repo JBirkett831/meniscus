@@ -3,6 +3,7 @@
 //! Safyre login screen later.
 
 pub mod bindings;
+pub mod drop;
 pub mod shape;
 
 pub use shape::{Point, Shape, Size};
