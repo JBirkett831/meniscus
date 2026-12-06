@@ -92,10 +92,10 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
 
 ### Task 4: Acceptance (owner, live in Plasma)
 
-- [ ] Launch apps from the half-ring and with Alt+Return: they Fall.
-- [ ] Open Firefox from kitty (or a dialog): it Travels along the new wire.
-- [ ] Close a window (Alt+Q): it shrinks, dries and leaves a fading ring.
-- [ ] `MENISCUS_MOTION=off cargo run --release -- kitty`: everything is instant.
+- [x] Launch apps from the half-ring and with Alt+Return: they Fall.
+- [x] Open Firefox from kitty (or a dialog): it Travels along the new wire.
+- [x] Close a window (Alt+Q): it shrinks, dries and leaves a fading ring.
+- [x] `MENISCUS_MOTION=off cargo run --release -- kitty`: everything is instant.
 - [ ] The owner judges the timing and feel.
 
 ---
@@ -115,6 +115,9 @@ tests/motion.rs          # headless: which motion starts when, ghosts end, frame
     placement rule the owner hasn't seen yet.
   - The test harness had a timing race that motion exposed. Simulated input now
     waits until meniscus has handled it.
+- **M4 accepted by the owner** (2026-12-06), after a third round of feedback: a bead
+  hanging from a drop that is brought back now waits until the drop has grown back,
+  then travels out of it along its wire (4df4b4a).
 - **Owner's second round of feedback:**
   - *Windows mustn't overlap while opening.* New windows now open in free space
     (5350815). That means the middle, a spot beside the opener, or the remembered

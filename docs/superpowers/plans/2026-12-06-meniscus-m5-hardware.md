@@ -1,0 +1,130 @@
+# meniscus Milestone 5 (On the hardware) Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** meniscus becomes the real Safyre session on the Mac. Logging in to "Safyre" starts meniscus on the screen itself, not in a window. It has everything needed for daily use: notifications, screen lock and idle, X11 apps, screen sharing and several monitors. It ships as an RPM from the Safyre COPR. Niri stays available as the session "Safyre (Niri)".
+
+**Architecture:** two halves.
+- **Protocols for daily use** (Tasks 1–5) go into the shell and are tested nested and headless as before.
+- **The hardware backend** (Tasks 6–7) is a new `backend/tty.rs`. It uses libseat (via logind) for the session, udev for devices, DRM/KMS + GBM for each monitor's output and libinput for input. Each monitor gets its own `Page`, and the model grows from one page to a list of them.
+- **Packaging and the switch-over** (Tasks 8–9) live in `safyre-os`.
+
+**Spec:** `JBirkett831/safyre-os` → `docs/superpowers/specs/2026-12-06-meniscus-design.md` §6, §7.5, §8, §11. Earlier plans: M1–M4.
+
+## Global Constraints
+
+Everything from M1–M4 still applies, including the accepted look and motion. Also:
+
+- **Safety first, as in M1:** nothing replaces the owner's login until Task 9, and Niri stays installed and selectable as "Safyre (Niri)". The hardware backend is first tested from a spare text console (Ctrl+Alt+F3) while Plasma keeps running on its own console. Quitting meniscus (Super+Shift+E) or switching back (Ctrl+Alt+F2/F1) must always work.
+- **Owner steps** (Claude never types passwords or runs `sudo`):
+  - Installing packages: `dnf install xdg-desktop-portal-wlr swayidle libdisplay-info-devel`.
+  - The text-console test runs (Task 7).
+  - Installing the RPMs and logging in (Task 9).
+- **On the hardware the modifier is Super** (spec §8). Nested it stays Alt.
+- **Decided here (the owner can change any of them):**
+  - **Monitors:** each monitor has its own page. New windows open on the monitor under the pointer. Dragging a drop (Super+drag) past a page's edge moves it onto the next monitor's page. Drop memory keeps the monitor's name with each spot.
+  - **Notifications:** mako, as now, drawn through layer-shell above the page. Notifications float in their own small drops: mako's surfaces are drawn inside a drop, like apps.
+  - **Lock:** swaylock (installed). swayidle locks after 10 minutes and turns screens off after 15, as niri's config does now.
+  - **X11 apps:** `xwayland-satellite` (installed) starts with the session, and `DISPLAY` is set for apps.
+  - **Screen sharing:** the wlr screencopy protocol, so `xdg-desktop-portal-wlr` can share a screen in browsers and the calls project.
+  - **Cursor:** drawn by meniscus on the hardware, from the Adwaita cursor theme (cursor-shape protocol plus classic cursor surfaces).
+
+## Review Focus
+
+1. **Never lose the machine:** if meniscus crashes or hangs on the hardware, the console must come back. libseat releases the devices on exit, and a panic hook restores the console. Tested in Task 7 with a deliberate crash.
+2. **The lock screen is really locked:** while locked, no app gets input or is drawn. Only the lock surface is shown. A lock client that crashes leaves the screen locked, blank, never unlocked. Tested in Task 2.
+3. **Screencopy only gives what was asked:** frames go only to clients that bound the protocol, and screen sharing shows in the portal's own consent dialog. Tested in Task 4.
+4. **The model stays pure** as it grows to many pages.
+
+---
+
+### Task 1: Layer-shell (notifications)
+
+- [ ] **Step 1:** failing tests (headless): a layer surface (top layer, anchored top-right, 400×100) maps. It gets a configure with its size and is drawn above drops. Its exclusive zone doesn't shrink pages (meniscus has no bars). Keyboard interactivity `on_demand` gets focus when clicked and gives it back when closed.
+- [ ] **Step 2:** implement with Smithay's `wlr_layer`. Layer surfaces are drawn in their own small drop (overlay/top above drops, bottom/background below them).
+- [ ] **Step 3:** live check with mako nested (`notify-send hello`). Gates, commit.
+
+### Task 2: Session lock, idle
+
+- [ ] **Step 1:** failing tests:
+  - A lock client locks (ext-session-lock).
+  - Its surface is the only thing drawn and gets all input. Apps get nothing.
+  - Unlock restores everything.
+  - A lock client that dies leaves the screen locked and blank.
+  - Idle notify fires after the timeout without input, and input resets it.
+  - Idle inhibit (a video playing) stops it.
+- [ ] **Step 2:** implement with Smithay's `session_lock`, `idle_notify` and `idle_inhibit`.
+- [ ] **Step 3:** live check nested with swaylock and swayidle. Gates, commit.
+
+### Task 3: Cursor and pointer extras
+
+- [ ] **Step 1:** draw the cursor ourselves: classic `wl_pointer.set_cursor` surfaces, the cursor-shape protocol, and an xcursor theme (Adwaita, scaled), hidden when an app hides it. (Nested, the host draws its own cursor, so this is turned on only on the hardware and in a test mode.)
+- [ ] **Step 2:** pointer constraints and relative pointer (Blender, games). Tests for lock/confine while the pointer is over the app.
+- [ ] **Step 3:** gates, commit.
+
+### Task 4: Screencopy (screen sharing)
+
+- [ ] **Step 1:** implement `zwlr_screencopy_manager_v1` (shm and dmabuf copies of an output, with damage) using `wayland-protocols-wlr`.
+- [ ] **Step 2:** a headless test where a client asks for a frame and gets the page's pixels.
+- [ ] **Step 3:** live check nested with `grim` if installed. In Task 9: a browser sharing the screen through `xdg-desktop-portal-wlr` (owner installs it). Gates, commit.
+
+### Task 5: X11 apps and session environment
+
+- [ ] **Step 1:** `--session` mode:
+  - Start `xwayland-satellite` and set `DISPLAY` for apps.
+  - Export `WAYLAND_DISPLAY` and the other variables to the D-Bus and systemd user environments, so portals and services find meniscus.
+  - Start mako and swayidle.
+  - Stop them all on exit.
+- [ ] **Step 2:** tests: the child environment and the start/stop order (with stand-in programs).
+- [ ] **Step 3:** gates, commit.
+
+### Task 6: Many pages (pure model)
+
+- [ ] **Step 1:** failing tests for the model change from one `Page` to a `Desk` of pages keyed by monitor name:
+  - Adding and removing monitors. Drops on a removed monitor move to the first remaining page.
+  - Which page a new window opens on (the one under the pointer).
+  - A drop dragged past an edge moves to the neighbouring page.
+  - Focus moves across pages.
+  - Memory remembers the monitor name.
+  - Everything from M1–M4 still holds on each page.
+- [ ] **Step 2:** implement, and keep the single-page API working for the nested backend (one page).
+- [ ] **Step 3:** gates, commit.
+
+### Task 7: The hardware backend (`--backend tty`)
+
+- [ ] **Step 1:** libseat session; udev for GPUs and monitors (hotplug); DRM/KMS and GBM for each connected monitor (its own `OutputDamageTracker`, VBlank-paced frames); libinput for keyboard, touchpad and mouse, including touchpad scroll and two-finger gestures; VT switching (Ctrl+Alt+F1…F6); keyboard layout from `XKB_DEFAULT_LAYOUT`.
+- [ ] **Step 2:** a panic hook and signal handling that hand the devices back to the console on any exit.
+- [ ] **Step 3:** **owner run:** from Ctrl+Alt+F3, log in on the console and run `meniscus --backend tty -- kitty`. Claude reads the log afterwards from a file. Then check:
+  - The screen shows.
+  - Input works.
+  - The touchpad scrolls and resizes.
+  - Super shortcuts work.
+  - Switching consoles back to Plasma and back works.
+  - Super+Shift+E returns to the console.
+  - An external monitor, if one is to hand.
+- [ ] **Step 4:** frame time on the Mac at its native resolution: 10 drops under 4 ms (the spec's risk about shaders on the Asahi GPU).
+- [ ] **Step 5:** gates (the tty backend is built and unit tested in CI; it can't run there), commit.
+
+### Task 8: Packaging
+
+- [ ] **Step 1:** in `safyre-os`, add `packages/meniscus/meniscus.spec`: a Rust build from a release tarball with vendored crates (COPR builds offline), installing `/usr/bin/meniscus` and the license.
+- [ ] **Step 2:** `safyre-session` becomes version 0.2.0:
+  - Its "Safyre" session runs `safyre-session`, which now execs `meniscus --session`.
+  - A new `safyre-niri.desktop` ("Safyre (Niri)") keeps the old session.
+  - It requires meniscus, xwayland-satellite, swaylock, swayidle and xdg-desktop-portal-wlr.
+  - The `safyre-os` tests (rpmlint, desktop files) pass.
+- [ ] **Step 3:** build both RPMs locally (`make rpms`), then push for the COPR to build from `main`. Gates, commit.
+
+### Task 9: Acceptance on the Mac (owner)
+
+- [ ] Install the RPMs from the COPR (`sudo dnf upgrade --refresh`).
+- [ ] Log out. At the login screen pick "Safyre". meniscus starts on the screen.
+- [ ] A day's use: notifications show; locking works by hand and after idle; an X11 app runs; screen sharing works in a browser call; sleep and wake; brightness and volume keys (through the existing services); an external monitor if one is to hand.
+- [ ] "Safyre (Niri)" still logs in.
+- [ ] The owner judges it ready for daily use. That is spec §11, "Done when".
+
+---
+
+## Progress notes
+
+(Filled in while working.)
