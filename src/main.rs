@@ -15,7 +15,14 @@ fn main() {
 
     // Log level comes from RUST_LOG, e.g. RUST_LOG=debug. Default: info.
     // On the real screen the console can't show logs, so they go to a file.
-    let filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    // On the real screen also keep libseat's own messages: they say why the
+    // screen and input devices could (not) be had.
+    let default = if args.backend == BackendKind::Tty {
+        "info,libseat=debug"
+    } else {
+        "info"
+    };
+    let filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| default.into());
     let log_file = (args.backend == BackendKind::Tty)
         .then(backend::tty::log_path)
         .flatten()

@@ -98,7 +98,14 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut display = Display::<MeniscusState>::new()?;
 
     // The session: the right to use the screen and input devices.
-    let (mut session, session_notifier) = LibSeatSession::new()?;
+    let (mut session, session_notifier) = LibSeatSession::new().map_err(|err| {
+        format!(
+            "could not get the screen and input devices from the login session ({err}). \
+             Run meniscus from a text console you logged in on (Ctrl+Alt+F3), not from \
+             a terminal inside another desktop or over ssh. libseat's own reasons are \
+             in the log."
+        )
+    })?;
     let seat = session.seat();
     tracing::info!(seat, "session");
 
