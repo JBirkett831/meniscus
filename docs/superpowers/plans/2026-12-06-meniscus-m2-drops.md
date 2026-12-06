@@ -55,7 +55,7 @@ src/cli.rs               # --backend offscreen --scene <name> --out <png> [--ben
 
 **Files:** `src/model/drop.rs`, `src/model/shape.rs`
 
-- [ ] **Step 1:** failing tests:
+- [x] **Step 1:** failing tests:
   - `exponent(cw, page)` is exactly 2.0 up to 60% of the scale and rises smoothly (monotonic, continuous) to 12.0 at the puddle;
   - `outline_half(content_half, n)` gives `a = w·2^(1/n)`; for `n = 2`, `a = w·√2`;
   - the content rectangle's corners lie on the outline (within 1e-9);
@@ -63,54 +63,80 @@ src/cli.rs               # --backend offscreen --scene <name> --out <png> [--ben
   - `droplet()` is 32 px across the outline's longer side; `puddle(page)` fills the page minus 24 px on the limiting side;
   - `scaled(factor)` keeps the aspect ratio and the centre, and clamps between droplet and puddle;
   - circle check: a square app gives `a == b`.
-- [ ] **Step 2:** implement `Drop { centre, content: Size }` with `exponent`, `outline`, `content_rect`, `region`, `scaled`, `bounds`. Add `Shape::Drop(Drop)`, with `contains` = inside the outline.
-- [ ] **Step 3:** commit `feat: drop geometry`.
+- [x] **Step 2:** implement `Drop { centre, content: Size }` with `exponent`, `outline`, `content_rect`, `region`, `scaled`, `bounds`. Add `Shape::Drop(Drop)`, with `contains` = inside the outline.
+- [x] **Step 3:** commit `feat: drop geometry`.
 
 ### Task 2: The page holds drops
 
 **Files:** `src/model/mod.rs`
 
-- [ ] **Step 1:** failing tests: `add` creates a drop centred like before, with the content capped at 60% of the page; `move_by` moves the centre, and at least `MIN_VISIBLE` of the outline stays on the page; `resize_by_notches(id, +1)` grows the content by 8% around the centre; `toggle_puddle` goes to the puddle and back to exactly the old size; `app_resized(id, size)` keeps the centre and adopts the size; `window_at` uses the outline, so a click in the empty corner of the bounding box misses; `region_at(point) -> Option<(WindowId, Region)>`.
-- [ ] **Step 2:** move `Page` from `Rect` entries to `Drop` entries. Remove the M1 rectangle placement code; keep `Shape::Rect` only where tests or popups still need it.
-- [ ] **Step 3:** commit `feat: page of drops`.
+- [x] **Step 1:** failing tests: `add` creates a drop centred like before, with the content capped at 60% of the page; `move_by` moves the centre, and at least `MIN_VISIBLE` of the outline stays on the page; `resize_by_notches(id, +1)` grows the content by 8% around the centre; `toggle_puddle` goes to the puddle and back to exactly the old size; `app_resized(id, size)` keeps the centre and adopts the size; `window_at` uses the outline, so a click in the empty corner of the bounding box misses; `region_at(point) -> Option<(WindowId, Region)>`.
+- [x] **Step 2:** move `Page` from `Rect` entries to `Drop` entries. Remove the M1 rectangle placement code; keep `Shape::Rect` only where tests or popups still need it.
+- [x] **Step 3:** commit `feat: page of drops`.
 
 ### Task 3: Offscreen rendering (so the look can be checked)
 
 **Files:** `src/backend/offscreen.rs`, `src/cli.rs`, `Cargo.toml`
 
-- [ ] **Step 1:** create a GLES renderer on the GPU without a window (EGL device platform, surfaceless), render into an offscreen buffer, read it back (`ExportMem::copy_framebuffer`), and write a PNG.
-- [ ] **Step 2:** named scenes built from fake windows (solid grey rectangles standing in for apps): `one` (a single drop), `sizes` (droplet → puddle in a row), `stack` (overlapping drops). `meniscus --backend offscreen --scene sizes --out sizes.png`.
-- [ ] **Step 3:** a test (skipped when no GPU is found, e.g. in CI) renders `one` and checks that pixel colours match the model's regions at sample points: page colour outside, not page colour on the water, the fake app's grey at the centre.
-- [ ] **Step 4:** commit `feat: offscreen renderer and scenes`.
+- [x] **Step 1:** create a GLES renderer on the GPU without a window (EGL device platform, surfaceless), render into an offscreen buffer, read it back (`ExportMem::copy_framebuffer`), and write a PNG.
+- [x] **Step 2:** named scenes built from fake windows (solid grey rectangles standing in for apps): `one` (a single drop), `sizes` (droplet → puddle in a row), `stack` (overlapping drops). `meniscus --backend offscreen --scene sizes --out sizes.png`.
+- [x] **Step 3:** a test (skipped when no GPU is found, e.g. in CI) renders `one` and checks that pixel colours match the model's regions at sample points: page colour outside, not page colour on the water, the fake app's grey at the centre.
+- [x] **Step 4:** commit `feat: offscreen renderer and scenes`.
 
 ### Task 4: Water, shadow and highlight shaders
 
 **Files:** `src/shell/shaders/*.frag`, `src/shell/render.rs`, `src/shell/handlers.rs`
 
-- [ ] **Step 1:** `water.frag` (drawn under the app, over the drop's bounds plus a shadow margin):
+- [x] **Step 1:** `water.frag` (drawn under the app, over the drop's bounds plus a shadow margin):
   - a soft cast shadow below the outline (offset +6 px down, about 18 px blur, about 18% black);
   - water inside the outline: near-white, darkening toward the rim (the darker rim);
   - a bright caustic crescent just inside the rim on the side away from the light (bottom-right).
   The light comes from the top left. Everything is grey: no colour.
-- [ ] **Step 2:** `highlight.frag` (drawn above the app): a soft specular highlight on the water band toward the top left. It never covers the content rectangle.
-- [ ] **Step 3:** element order per drop, top first: highlight, app surfaces (popups included), water and shadow. Drops are drawn in page order.
-- [ ] **Step 4:** configure the app to the content size (at least its minimum size), at most one configure per frame, and only when the size changed. When the app commits a different size, the drop follows it. Tests use the headless backend: a client that ignores the configured size, and a burst of 20 resize notches producing a single configure.
-- [ ] **Step 5:** render the three scenes offscreen, check them by eye, and tune the shading. Save the PNGs to `docs/screenshots/m2/`. Commit `feat: drops are drawn as water`.
+- [x] **Step 2:** `highlight.frag` (drawn above the app): a soft specular highlight on the water band toward the top left. It never covers the content rectangle.
+- [x] **Step 3:** element order per drop, top first: highlight, app surfaces (popups included), water and shadow. Drops are drawn in page order.
+- [x] **Step 4:** configure the app to the content size (at least its minimum size), at most one configure per frame, and only when the size changed. When the app commits a different size, the drop follows it. Tests use the headless backend: a client that ignores the configured size, and a burst of 20 resize notches producing a single configure.
+- [x] **Step 5:** render the three scenes offscreen, check them by eye, and tune the shading. Save the PNGs to `docs/screenshots/m2/`. Commit `feat: drops are drawn as water`.
 
 ### Task 5: Resizing and the mini view
 
 **Files:** `src/shell/input.rs`, `src/shell/render.rs`
 
-- [ ] **Step 1:** scroll routing per the Global Constraints. Tests: a scroll over water resizes the drop and the app gets no axis event; a scroll over content reaches the app; Mod + scroll over content resizes.
-- [ ] **Step 2:** mini view: when the content is under the app's minimum size, draw the app scaled (`RescaleRenderElement`) into the content rectangle. Pointer input in a mini view only focuses and raises the drop. Test: a click on a mini view focuses it, and the client gets no button event.
-- [ ] **Step 3:** Mod+F toggles the puddle. Mod-drag now moves by the drop. Clicking the water focuses and raises without passing the click to the app.
-- [ ] **Step 4:** commit `feat: resize drops by scrolling; live mini view; puddle`.
+- [x] **Step 1:** scroll routing per the Global Constraints. Tests: a scroll over water resizes the drop and the app gets no axis event; a scroll over content reaches the app; Mod + scroll over content resizes.
+- [x] **Step 2:** mini view: when the content is under the app's minimum size, draw the app scaled (`RescaleRenderElement`) into the content rectangle. Pointer input in a mini view only focuses and raises the drop. Test: a click on a mini view focuses it, and the client gets no button event.
+- [x] **Step 3:** Mod+F toggles the puddle. Mod-drag now moves by the drop. Clicking the water focuses and raises without passing the click to the app.
+- [x] **Step 4:** commit `feat: resize drops by scrolling; live mini view; puddle`.
 
 ### Task 6: Performance and pixel checks
 
-- [ ] **Step 1:** `meniscus --backend offscreen --scene stack --bench 300` prints the median and 95th-percentile frame time. Requirement: median under 4 ms for 10 drops at 1920 × 1080 on the Mac.
-- [ ] **Step 2:** the Review Focus 4 pixel test covers `sizes` too, including a drop at the puddle exponent.
-- [ ] **Step 3:** record the numbers in this plan. Commit `test: drop rendering performance`.
+- [x] **Step 1:** `meniscus --backend offscreen --scene stack --bench 300` prints the median and 95th-percentile frame time. Requirement: median under 4 ms for 10 drops at 1920 × 1080 on the Mac.
+- [x] **Step 2:** the Review Focus 4 pixel test covers `sizes` too, including a drop at the puddle exponent.
+- [x] **Step 3:** record the numbers in this plan. Commit `test: drop rendering performance`.
+
+### Progress notes
+
+- **2026-12-06: Tasks 1–6 done.** The tests: 34 unit, 19 protocol, and a GPU
+  pixel test that is skipped without a GPU.
+- **Performance (Task 6), M2 Mac GPU, 1920 × 1080, full redraw:** 10 drops
+  (`stack`) median **1.49 ms**, 95th percentile 1.55 ms; one drop 0.60 ms.
+  The budget is 4 ms.
+- **Pixel test:** checks the content, the water and the page around each drop
+  in the `one`, `sizes`, `spread` and `puddle` scenes. It was checked by
+  making the shader's outline differ from the model's, which made it fail.
+- **Added beyond the plan:**
+  - `--backend offscreen --shot-after N -- app` runs meniscus with real apps
+    and no window and saves a PNG. Screenshots are in `docs/screenshots/m2/`
+    (kitty and Firefox at scale 2).
+  - `wp_viewporter` and `wp_fractional_scale`: Firefox drew at double size
+    without them.
+- **Fixed on the way:** the first commits after a window appears used to undo
+  the 60% size cap (Firefox). The protocol test for it can't recreate the
+  exact timing in the headless backend; the live Firefox screenshot confirms
+  the fix.
+- **Shading:** tuned once by eye on the offscreen scenes. It is the
+  first thing the owner should judge in Task 7.
+- **`unsafe`:** the M1 rule "no `unsafe`" can't hold for GPU setup.
+  `unsafe_code` is now denied crate-wide; only two Smithay constructor calls
+  in `backend/offscreen.rs` are allowed, each with a SAFETY note.
 
 ### Task 7: Milestone 2 acceptance (the owner runs it, Claude watches)
 

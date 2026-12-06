@@ -146,28 +146,42 @@ pub fn screenshot(
     scale: f64,
     out: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (w, h, pixels) = render_scene(scene_name, scale)?;
+    write_png(out, w, h, &pixels)
+}
+
+/// Render `scene` at `scale`; returns width, height and RGBA bytes (rows top
+/// to bottom).
+pub fn render_scene(
+    scene_name: &str,
+    scale: f64,
+) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::Error>> {
     let page = Size::new(1920.0, 1080.0);
     let windows = scene(scene_name, page)
         .ok_or_else(|| format!("unknown scene {scene_name}; try {SCENES:?}"))?;
+    render_windows(&windows, scale)
+}
+
+/// Render fake windows on a 1920 x 1080 page at `scale`; returns width,
+/// height and RGBA bytes (rows top to bottom).
+pub fn render_windows(
+    windows: &[FakeWindow],
+    scale: f64,
+) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::Error>> {
+    let page = Size::new(1920.0, 1080.0);
     let mut renderer = gpu_renderer()?;
     let shaders = DropShaders::get(&mut renderer)?;
     let (w, h) = ((page.w * scale) as i32, (page.h * scale) as i32);
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
-    let elements = scene_elements(&shaders, &windows, page, scale);
+    let elements = scene_elements(&shaders, windows, page, scale);
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
-    let pixels = {
-        let mut fb = renderer.bind(&mut texture)?;
-        let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
-        result.sync.wait()?;
-        let mapping = renderer.copy_framebuffer(
-            &fb,
-            Rectangle::from_size((w, h).into()),
-            Fourcc::Abgr8888,
-        )?;
-        renderer.map_texture(&mapping)?.to_vec()
-    };
-    write_png(out, w as u32, h as u32, &pixels)?;
-    Ok(())
+    let mut fb = renderer.bind(&mut texture)?;
+    let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
+    result.sync.wait()?;
+    let mapping =
+        renderer.copy_framebuffer(&fb, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
+    let pixels = renderer.map_texture(&mapping)?.to_vec();
+    Ok((w as u32, h as u32, pixels))
 }
 
 /// Render `scene` `frames` times with full redraws; returns (median, p95) ms.
@@ -193,7 +207,12 @@ pub fn bench(scene_name: &str, frames: usize) -> Result<(f64, f64), Box<dyn std:
     Ok((pick(0.5), pick(0.95)))
 }
 
-fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+pub fn write_png(
+    path: &Path,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
     let mut encoder = png::Encoder::new(file, w, h);
     encoder.set_color(png::ColorType::Rgba);
