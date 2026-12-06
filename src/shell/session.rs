@@ -1,0 +1,224 @@
+//! `--session`: meniscus as the whole login session (on the hardware only).
+//!
+//! It starts X11 support (xwayland-satellite), tells D-Bus and the systemd
+//! user manager where meniscus is (so portals and services find it), starts
+//! notifications (mako) and idle locking (swayidle), and undoes all of that
+//! when it stops. Nested inside another desktop it must not run: the
+//! environment it exports would point that desktop's services at meniscus.
+
+use std::{
+    path::Path,
+    process::{Child, Command, Stdio},
+};
+
+use super::MeniscusState;
+
+/// What the session starts and exports. Built by `plan` (pure, tested).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPlan {
+    /// The X display xwayland-satellite serves, if there is a free one.
+    pub x_display: Option<u32>,
+    /// Programs to run alongside meniscus, in order.
+    pub helpers: Vec<Vec<String>>,
+    /// `NAME=value` pairs exported to D-Bus and systemd.
+    pub export: Vec<String>,
+    /// Names to remove from systemd again on exit.
+    pub unset: Vec<String>,
+}
+
+/// Lock after this long with no input (s), and before sleeping.
+pub const LOCK_AFTER: u32 = 600;
+/// How the screen locks: black, Safyre-style.
+const LOCK: &str = "swaylock -f -c 000000";
+
+/// Safyre's mako config, if installed.
+pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
+
+/// What to start for a session on Wayland socket `socket`, with X display
+/// `x_display` free for X11 apps, and whether Safyre's mako config exists.
+pub fn plan(socket: &str, x_display: Option<u32>, mako_config: bool) -> SessionPlan {
+    let mut helpers = Vec::new();
+    let mut export = vec![
+        format!("WAYLAND_DISPLAY={socket}"),
+        "XDG_CURRENT_DESKTOP=meniscus".to_string(),
+        "XDG_SESSION_TYPE=wayland".to_string(),
+    ];
+    let mut unset = vec!["WAYLAND_DISPLAY".to_string()];
+    if let Some(n) = x_display {
+        helpers.push(vec!["xwayland-satellite".to_string(), format!(":{n}")]);
+        export.push(format!("DISPLAY=:{n}"));
+        unset.push("DISPLAY".to_string());
+    }
+    let mut mako = vec!["mako".to_string()];
+    if mako_config {
+        mako.extend(["-c".to_string(), MAKO_CONFIG.to_string()]);
+    }
+    helpers.push(mako);
+    helpers.push(
+        [
+            "swayidle",
+            "-w",
+            "timeout",
+            &LOCK_AFTER.to_string(),
+            LOCK,
+            "before-sleep",
+            LOCK,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect(),
+    );
+    SessionPlan {
+        x_display,
+        helpers,
+        export,
+        unset,
+    }
+}
+
+/// The lowest X display number with no lock file or socket in `tmp`
+/// (normally `/tmp`), from :1 (:0 is usually taken by an X server).
+pub fn free_x_display(tmp: &Path) -> Option<u32> {
+    (1..64).find(|n| {
+        !tmp.join(format!(".X{n}-lock")).exists()
+            && !tmp.join(".X11-unix").join(format!("X{n}")).exists()
+    })
+}
+
+impl MeniscusState {
+    /// Become the login session: see the module comment. Refuses when nested
+    /// (`nested`), and does nothing without a socket.
+    pub fn start_session(&mut self, nested: bool) {
+        if nested {
+            tracing::warn!("--session is ignored when meniscus runs inside another desktop");
+            return;
+        }
+        let Some(socket) = self.socket_name.clone() else {
+            return;
+        };
+        let x = free_x_display(Path::new("/tmp"));
+        let plan = plan(
+            &socket.to_string_lossy(),
+            x,
+            Path::new(MAKO_CONFIG).is_file(),
+        );
+        tracing::info!(?plan.x_display, "starting the session");
+        self.x_display = plan.x_display;
+        run_quietly(
+            Command::new("dbus-update-activation-environment")
+                .arg("--systemd")
+                .args(&plan.export),
+        );
+        for argv in &plan.helpers {
+            if let Some(child) = self.spawn_helper(argv) {
+                self.helpers.push(child);
+            }
+        }
+        self.session = Some(plan);
+    }
+
+    /// Stop the helpers and take meniscus out of the systemd environment.
+    pub fn stop_session(&mut self) {
+        let Some(plan) = self.session.take() else {
+            return;
+        };
+        tracing::info!("stopping the session");
+        for mut child in self.helpers.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        run_quietly(
+            Command::new("systemctl")
+                .args(["--user", "unset-environment"])
+                .args(&plan.unset),
+        );
+    }
+
+    /// Start a helper (with the apps' environment) and keep hold of it.
+    fn spawn_helper(&mut self, argv: &[String]) -> Option<Child> {
+        let (program, args) = argv.split_first()?;
+        if self.spawned.len() >= 64 {
+            self.spawned.remove(0);
+        }
+        self.spawned.push(argv.to_vec());
+        let socket = self.socket_name.clone()?;
+        let env = super::spawn::child_env(&socket, self.x_display);
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null());
+        for name in &env.remove {
+            cmd.env_remove(name);
+        }
+        cmd.envs(env.set.iter().map(|(k, v)| (*k, v)));
+        match cmd.spawn() {
+            Ok(child) => {
+                tracing::info!(program, pid = child.id(), "helper started");
+                Some(child)
+            }
+            Err(err) => {
+                tracing::warn!(program, %err, "could not start helper");
+                None
+            }
+        }
+    }
+}
+
+fn run_quietly(cmd: &mut Command) {
+    match cmd.stdin(Stdio::null()).status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => tracing::warn!(?cmd, ?s, "failed"),
+        Err(err) => tracing::warn!(?cmd, %err, "could not run"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_starts_x11_notifications_and_idle_locking() {
+        let p = plan("wayland-1", Some(2), true);
+        assert_eq!(p.helpers[0], vec!["xwayland-satellite", ":2"]);
+        assert_eq!(p.helpers[1], vec!["mako", "-c", MAKO_CONFIG]);
+        assert_eq!(p.helpers[2][0], "swayidle");
+        assert!(p.helpers[2].contains(&"600".to_string()));
+        assert!(p.helpers[2].contains(&"before-sleep".to_string()));
+        assert!(p.export.contains(&"WAYLAND_DISPLAY=wayland-1".to_string()));
+        assert!(p.export.contains(&"DISPLAY=:2".to_string()));
+        assert!(
+            p.export
+                .contains(&"XDG_CURRENT_DESKTOP=meniscus".to_string())
+        );
+        assert_eq!(p.unset, vec!["WAYLAND_DISPLAY", "DISPLAY"]);
+    }
+
+    #[test]
+    fn without_a_free_x_display_there_is_no_x11_and_no_display() {
+        let p = plan("wayland-1", None, false);
+        assert!(p.helpers.iter().all(|h| h[0] != "xwayland-satellite"));
+        assert!(p.export.iter().all(|e| !e.starts_with("DISPLAY=")));
+        assert_eq!(
+            p.helpers[0],
+            vec!["mako"],
+            "plain mako without Safyre's config"
+        );
+    }
+
+    #[test]
+    fn finds_a_free_x_display() {
+        let tmp = std::env::temp_dir().join(format!("meniscus-x-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join(".X11-unix")).unwrap();
+        assert_eq!(free_x_display(&tmp), Some(1));
+        std::fs::write(tmp.join(".X1-lock"), "").unwrap();
+        std::fs::write(tmp.join(".X11-unix").join("X2"), "").unwrap();
+        assert_eq!(free_x_display(&tmp), Some(3));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn x11_apps_get_the_sessions_display() {
+        let env = crate::shell::spawn::child_env(std::ffi::OsStr::new("wayland-1"), Some(3));
+        assert!(env.set.contains(&("DISPLAY", ":3".into())));
+        assert!(!env.remove.contains(&"DISPLAY"));
+    }
+}

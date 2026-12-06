@@ -17,9 +17,10 @@ pub struct ChildEnv {
 
 /// The environment for apps started inside meniscus. Anything that would point
 /// them back at the desktop meniscus runs inside (Plasma) is removed, so they
-/// can never open there by accident.
-pub fn child_env(socket_name: &OsStr) -> ChildEnv {
-    ChildEnv {
+/// can never open there by accident. With `x_display` (the session's own X11
+/// support, xwayland-satellite), X11 apps get `DISPLAY` pointing at it.
+pub fn child_env(socket_name: &OsStr, x_display: Option<u32>) -> ChildEnv {
+    let mut env = ChildEnv {
         set: vec![
             ("WAYLAND_DISPLAY", socket_name.to_os_string()),
             ("XDG_CURRENT_DESKTOP", "meniscus".into()),
@@ -27,15 +28,20 @@ pub fn child_env(socket_name: &OsStr) -> ChildEnv {
             ("MOZ_ENABLE_WAYLAND", "1".into()),
             ("ELECTRON_OZONE_PLATFORM_HINT", "wayland".into()),
         ],
-        // DISPLAY would send X11 apps to the host's Xwayland; meniscus gets
-        // its own X11 support in milestone 5.
+        // DISPLAY would send X11 apps to the host's Xwayland, unless it is
+        // meniscus's own (below).
         remove: vec![
             "DISPLAY",
             "WAYLAND_SOCKET",
             "XDG_ACTIVATION_TOKEN",
             "DESKTOP_STARTUP_ID",
         ],
+    };
+    if let Some(n) = x_display {
+        env.remove.retain(|v| *v != "DISPLAY");
+        env.set.push(("DISPLAY", format!(":{n}").into()));
     }
+    env
 }
 
 impl MeniscusState {
@@ -52,7 +58,7 @@ impl MeniscusState {
             tracing::warn!(program, "no socket to start apps on");
             return;
         };
-        let env = child_env(&socket);
+        let env = child_env(&socket, self.x_display);
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(Stdio::null());
         for name in &env.remove {
@@ -81,7 +87,7 @@ mod tests {
 
     #[test]
     fn apps_go_to_meniscus_never_to_the_host() {
-        let env = child_env(OsStr::new("wayland-7"));
+        let env = child_env(OsStr::new("wayland-7"), None);
         assert!(env.set.contains(&("WAYLAND_DISPLAY", "wayland-7".into())));
         for name in ["DISPLAY", "WAYLAND_SOCKET", "XDG_ACTIVATION_TOKEN"] {
             assert!(env.remove.contains(&name), "{name} must be removed");
@@ -90,7 +96,7 @@ mod tests {
 
     #[test]
     fn firefox_and_electron_use_wayland() {
-        let env = child_env(OsStr::new("wayland-7"));
+        let env = child_env(OsStr::new("wayland-7"), None);
         assert!(env.set.contains(&("MOZ_ENABLE_WAYLAND", "1".into())));
         assert!(
             env.set
@@ -104,7 +110,7 @@ mod tests {
 
     #[test]
     fn spawned_process_really_gets_the_environment() {
-        let env = child_env(OsStr::new("wayland-test"));
+        let env = child_env(OsStr::new("wayland-test"), None);
         let mut cmd = Command::new("sh");
         cmd.args([
             "-c",

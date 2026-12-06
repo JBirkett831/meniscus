@@ -90,6 +90,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             WinitEvent::Focus(true) => {}
         })?;
 
+    if args.session {
+        // Nested: never export meniscus into the host desktop's services.
+        state.start_session(true);
+    }
     if !args.startup.is_empty() {
         state.spawn(&args.startup);
     }

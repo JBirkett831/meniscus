@@ -26,6 +26,9 @@ pub struct Args {
     pub shot_after: Option<f64>,
     /// Offscreen only: for a motion scene, the moment to draw (ms).
     pub at: u64,
+    /// Be the whole login session (X11, notifications, idle locking...).
+    /// Only on the hardware backend.
+    pub session: bool,
 }
 
 /// Parse arguments (without the program name).
@@ -38,6 +41,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut bench = None;
     let mut shot_after = None;
     let mut at = 300;
+    let mut session = false;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -60,6 +64,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                     .filter(|v: &f64| *v > 0.0)
                     .ok_or("--scale needs a positive number")?
             }
+            "--session" => session = true,
             "--at" => {
                 at = iter
                     .next()
@@ -101,11 +106,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         bench,
         shot_after,
         at,
+        session,
     })
 }
 
 pub fn usage() -> String {
-    "usage: meniscus [--backend winit] [[--] <command to start>]\n       \
+    "usage: meniscus [--backend winit|tty] [--session] [[--] <command to start>]\n       \
      meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES] [--at MS]\n       \
      meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
         .into()

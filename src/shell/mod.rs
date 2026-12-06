@@ -12,6 +12,7 @@ pub mod memory;
 pub mod motion;
 pub mod render;
 pub mod screencopy;
+pub mod session;
 mod signal;
 pub mod spawn;
 pub mod text;
@@ -130,6 +131,11 @@ pub struct MeniscusState {
     pub pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState,
     pub relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
     pub cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState,
+    /// The session's X display (xwayland-satellite), its helpers, and what
+    /// it set up, when meniscus is the login session.
+    pub x_display: Option<u32>,
+    pub(crate) helpers: Vec<std::process::Child>,
+    pub session: Option<session::SessionPlan>,
     /// Screen copies waiting to be drawn.
     pub(crate) copies: Vec<screencopy::PendingCopy>,
     /// A layer surface (say a notification) that took the keyboard when clicked.
@@ -271,6 +277,9 @@ impl MeniscusState {
             relative_pointer_state:
                 smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh),
             copies: Vec::new(),
+            x_display: None,
+            helpers: Vec::new(),
+            session: None,
             cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(
                 &dh,
             ),
@@ -305,6 +314,7 @@ impl MeniscusState {
 
     pub fn quit(&mut self) {
         self.save_memory();
+        self.stop_session();
         self.running = false;
         self.loop_signal.stop();
     }
