@@ -1,6 +1,7 @@
 //! The Wayland side of meniscus: protocol state, windows, and the bridge
 //! between Smithay and the page model.
 
+pub mod drops;
 mod handlers;
 pub mod input;
 pub mod render;
@@ -9,7 +10,7 @@ pub mod spawn;
 use std::{ffi::OsString, time::Instant};
 
 use smithay::{
-    desktop::{PopupManager, Window, WindowSurfaceType},
+    desktop::{PopupManager, Window, WindowSurfaceType, space::SpaceElement},
     input::{Seat, SeatState, keyboard::XkbConfig},
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
@@ -20,7 +21,7 @@ use smithay::{
     utils::{Logical, Point as SPoint, Transform},
     wayland::seat::WaylandFocus,
     wayland::{
-        compositor::{CompositorState, with_states},
+        compositor::{CompositorState, send_surface_state, with_states},
         dmabuf::DmabufState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -186,6 +187,7 @@ impl MeniscusState {
 
     /// Read and answer everything clients have sent. Call once per loop turn.
     pub fn dispatch(&mut self, display: &mut Display<Self>) {
+        self.popups.cleanup();
         if let Err(err) = display.dispatch_clients(self) {
             tracing::warn!(?err, "dispatching clients failed");
         }
@@ -216,6 +218,9 @@ impl MeniscusState {
         self.page
             .set_size(Size::new(w as f64 / scale, h as f64 / scale));
         self.needs_redraw = true;
+        self.update_surface_outputs();
+        let time = self.now_ms();
+        self.refresh_pointer_focus(time);
     }
 
     /// Milliseconds since start, for input and frame timestamps.
@@ -326,12 +331,38 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64));
         self.windows.push((id, window));
         self.sync_focus();
+        self.update_surface_outputs();
+        let time = self.now_ms();
+        self.refresh_pointer_focus(time);
     }
 
     fn remove_window(&mut self, id: WindowId) {
-        self.windows.retain(|(i, _)| *i != id);
+        self.take_window(id);
+        let time = self.now_ms();
+        self.refresh_pointer_focus(time);
+    }
+
+    /// Take a window off the page and hand it back.
+    fn take_window(&mut self, id: WindowId) -> Option<Window> {
+        let index = self.windows.iter().position(|(i, _)| *i == id)?;
+        let (_, window) = self.windows.remove(index);
         self.page.remove(id);
         self.sync_focus();
+        Some(window)
+    }
+
+    /// Tell every app which output its surfaces are on and at what scale, so
+    /// they draw sharp at scale 2 instead of being stretched. Cheap: Smithay
+    /// only sends what changed.
+    pub fn update_surface_outputs(&self) {
+        let scale = self.output.current_scale().integer_scale();
+        let transform = self.output.current_transform();
+        for (_, window) in &self.windows {
+            window.output_enter(&self.output, window.bbox());
+            window.with_surfaces(|surface, data| {
+                send_surface_state(surface, data, scale, transform);
+            });
+        }
     }
 
     /// For tests: the page as the model sees it.

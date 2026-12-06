@@ -16,6 +16,7 @@ use wayland_protocols::xdg::decoration::zv1::client::{
 /// xkb keycodes (evdev + 8).
 const KEY_LEFTALT: u32 = 56 + 8;
 const KEY_Q: u32 = 16 + 8;
+const BTN_RIGHT: u32 = 0x111;
 
 fn origin(snap: &meniscus::backend::none::Snapshot, id: WindowId) -> Point {
     snap.page.shape(id).unwrap().bounds().0
@@ -184,6 +185,7 @@ fn alt_q_asks_the_focused_window_to_close() {
 fn alt_drag_moves_a_window_and_the_app_never_sees_the_click() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
     let _t = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.focused().is_some());
     let id = snap.page.focused().unwrap();
@@ -192,6 +194,10 @@ fn alt_drag_moves_a_window_and_the_app_never_sees_the_click() {
     meniscus.pointer_motion(start.x + 10.0, start.y + 10.0);
     meniscus.key(KEY_LEFTALT, true);
     meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(start.x + 60.0, start.y + 30.0);
+    // Another button during the move must neither end it nor reach the app.
+    meniscus.pointer_button(BTN_RIGHT, true);
+    meniscus.pointer_button(BTN_RIGHT, false);
     meniscus.pointer_motion(start.x + 110.0, start.y + 60.0);
     meniscus.pointer_button(BTN_LEFT, false);
     meniscus.key(KEY_LEFTALT, false);
@@ -201,4 +207,92 @@ fn alt_drag_moves_a_window_and_the_app_never_sees_the_click() {
         origin(&snap, id),
         Point::new(start.x + 100.0, start.y + 50.0)
     );
+    client.roundtrip();
+    assert!(
+        client.state.buttons.is_empty(),
+        "app saw {:?}",
+        client.state.buttons
+    );
+}
+
+#[test]
+fn a_window_that_unmaps_leaves_the_page_and_can_come_back() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let t = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 1);
+
+    // Unmap: commit with no buffer.
+    t.surface.attach(None, 0, 0);
+    t.surface.commit();
+    client.roundtrip();
+    let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().is_empty());
+    assert!(snap.page.windows_bottom_to_top().is_empty());
+    assert_eq!(snap.keyboard_focus, None);
+
+    // Map again: an empty commit gets a fresh configure, then a buffer shows it.
+    client.state.configured.clear();
+    t.surface.commit();
+    client.roundtrip();
+    assert!(
+        client.state.configured.contains(&t.xdg_surface.id()),
+        "no configure after unmap"
+    );
+    client.attach_buffer(&t.surface, WIN_W, WIN_H);
+    let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 1);
+    assert_eq!(snap.page.windows_bottom_to_top().len(), 1);
+}
+
+#[test]
+fn a_click_goes_to_a_window_that_appeared_under_a_still_pointer() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let a = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 1);
+    let a_origin = origin(&snap, snap.page.focused().unwrap());
+
+    // Rest the pointer where the second window will appear (it cascades by 32 px).
+    meniscus.pointer_motion(a_origin.x + 50.0, a_origin.y + 50.0);
+    client.roundtrip();
+    assert_eq!(client.state.pointer_focus, Some(a.surface.id()));
+
+    let b = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 2);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.snapshot();
+    client.roundtrip();
+    let pressed_on: Vec<_> = client
+        .state
+        .buttons
+        .iter()
+        .filter(|(_, _, p)| *p)
+        .map(|(s, _, _)| s.clone())
+        .collect();
+    assert_eq!(pressed_on, vec![Some(b.surface.id())]);
+}
+
+#[test]
+fn losing_focus_lets_go_of_alt() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _t = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    let start = origin(&snap, id);
+
+    // Alt goes down, then the host takes focus (Alt+Tab); the release is lost.
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.focus_lost();
+    // Back in meniscus, a plain click must be a click, not a move.
+    meniscus.pointer_motion(start.x + 10.0, start.y + 10.0);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(start.x + 60.0, start.y + 60.0);
+    meniscus.pointer_button(BTN_LEFT, false);
+    let snap = meniscus.snapshot();
+    assert_eq!(origin(&snap, id), start, "the window must not move");
+    client.roundtrip();
+    assert_eq!(client.state.buttons.len(), 2, "the app gets the click");
 }

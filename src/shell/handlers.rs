@@ -54,6 +54,8 @@ use smithay::{
 };
 
 use super::{Activation, ClientState, MeniscusState};
+
+const MAX_ACTIVATIONS: usize = 256;
 use crate::model::Size;
 
 impl CompositorHandler for MeniscusState {
@@ -95,6 +97,20 @@ impl MeniscusState {
     /// once it has something to show, and track size changes after that.
     fn commit_toplevel(&mut self, root: &WlSurface) {
         if let Some(id) = self.window_id_for_surface(root) {
+            let has_buffer =
+                with_renderer_surface_state(root, |s| s.buffer().is_some()).unwrap_or(false);
+            if !has_buffer {
+                // The app unmapped its window (committed no buffer). Take it
+                // off the page; it goes back to waiting for a first configure,
+                // exactly like a new window.
+                if let Some(window) = self.take_window(id) {
+                    window.on_commit();
+                    self.unmapped.push(window);
+                    let time = self.now_ms();
+                    self.refresh_pointer_focus(time);
+                }
+                return;
+            }
             let Some(window) = self.window(id) else {
                 return;
             };
@@ -234,6 +250,9 @@ impl XdgShellHandler for MeniscusState {
 
     fn popup_destroyed(&mut self, _surface: PopupSurface) {
         self.needs_redraw = true;
+        // A menu's keyboard grab hands focus back to its own window when it
+        // ends; make sure it goes to the window the model says is focused.
+        self.sync_focus();
     }
 
     /// A menu wants all input until it closes (clicking outside closes it).
@@ -283,6 +302,9 @@ impl XdgShellHandler for MeniscusState {
 impl XdgDecorationHandler for MeniscusState {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|s| s.decoration_mode = Some(DecorationMode::ServerSide));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
@@ -359,6 +381,10 @@ impl XdgActivationHandler for MeniscusState {
     ) {
         let target = self.window_id_for_surface(&surface);
         tracing::debug!(app_id = ?token_data.app_id, ?target, "activation requested");
+        // Keep only recent requests; milestone 3 turns them into wires.
+        if self.activations.len() >= MAX_ACTIVATIONS {
+            self.activations.remove(0);
+        }
         self.activations.push(Activation {
             app_id: token_data.app_id.clone(),
             target,

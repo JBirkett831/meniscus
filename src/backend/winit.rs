@@ -83,7 +83,11 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             WinitEvent::Input(event) => handle_input(state, event),
             WinitEvent::Redraw => ready.set(true),
             WinitEvent::CloseRequested => state.quit(),
-            WinitEvent::Focus(_) => {}
+            WinitEvent::Focus(false) => {
+                let time = state.now_ms();
+                state.release_all_input(time);
+            }
+            WinitEvent::Focus(true) => {}
         })?;
 
     if !args.startup.is_empty() {
@@ -106,42 +110,46 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         host_ready.set(false);
         redraw_requested = false;
 
-        let scale = state.output.current_scale().fractional_scale();
-        let mut backend = backend.borrow_mut();
-        let size = backend.window_size();
-        let key = (size.w, size.h);
-        if damage
-            .as_ref()
-            .is_none_or(|(k, s, _)| *k != key || *s != scale)
+        // The backend is borrowed only inside this block: serving apps below
+        // may import a GPU buffer, which needs the backend too.
         {
-            damage = Some((
-                key,
-                scale,
-                OutputDamageTracker::new(size, scale, Transform::Flipped180),
-            ));
-        }
-        let Some((_, _, damage)) = damage.as_mut() else {
-            continue;
-        };
-        // Before the first frame there is no buffer to ask about (EGL logs an
-        // error if we try); age 0 means "redraw everything".
-        let age = if first_frame {
-            0
-        } else {
-            backend.buffer_age().unwrap_or(0)
-        };
-        first_frame = false;
-        let rendered = {
-            let (renderer, mut framebuffer) = backend.bind()?;
-            let elements = state.render_elements(renderer, scale);
-            damage
-                .render_output(renderer, &mut framebuffer, age, &elements, PAGE)
-                .map(|r| r.damage.cloned())
-        };
-        match rendered {
-            Ok(Some(rects)) => backend.submit(Some(&rects))?,
-            Ok(None) => {}
-            Err(err) => tracing::warn!(?err, "rendering failed"),
+            let scale = state.output.current_scale().fractional_scale();
+            let mut backend = backend.borrow_mut();
+            let size = backend.window_size();
+            let key = (size.w, size.h);
+            if damage
+                .as_ref()
+                .is_none_or(|(k, s, _)| *k != key || *s != scale)
+            {
+                damage = Some((
+                    key,
+                    scale,
+                    OutputDamageTracker::new(size, scale, Transform::Flipped180),
+                ));
+            }
+            let Some((_, _, damage)) = damage.as_mut() else {
+                unreachable!("set just above")
+            };
+            // Before the first frame there is no buffer to ask about (EGL logs an
+            // error if we try); age 0 means "redraw everything".
+            let age = if first_frame {
+                0
+            } else {
+                backend.buffer_age().unwrap_or(0)
+            };
+            first_frame = false;
+            let rendered = {
+                let (renderer, mut framebuffer) = backend.bind()?;
+                let elements = state.render_elements(renderer, scale);
+                damage
+                    .render_output(renderer, &mut framebuffer, age, &elements, PAGE)
+                    .map(|r| r.damage.cloned())
+            };
+            match rendered {
+                Ok(Some(rects)) => backend.submit(Some(&rects))?,
+                Ok(None) => {}
+                Err(err) => tracing::warn!(?err, "rendering failed"),
+            }
         }
         state.send_frames();
         state.dispatch(&mut display);

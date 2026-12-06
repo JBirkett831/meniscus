@@ -48,6 +48,8 @@ impl MeniscusState {
 
     /// Tell every app its last frame is on screen, so it can draw the next.
     pub fn send_frames(&mut self) {
+        // New popups and subsurfaces need their output and scale too.
+        self.update_surface_outputs();
         let time = self.start.elapsed();
         let output = self.output.clone();
         for (_, window) in self.windows_bottom_to_top() {

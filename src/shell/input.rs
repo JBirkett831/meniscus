@@ -28,6 +28,8 @@ pub(crate) struct InputState {
     drag: Option<WindowId>,
     /// Keys whose press was a meniscus shortcut; their release is kept from apps too.
     swallowed: HashSet<u32>,
+    /// Pointer buttons currently held down.
+    buttons: HashSet<u32>,
 }
 
 impl MeniscusState {
@@ -113,10 +115,20 @@ impl MeniscusState {
             self.needs_redraw = true;
             return;
         }
+        self.refresh_pointer_focus(time);
+    }
 
+    /// Tell Smithay (and so the apps) what is under the pointer right now.
+    /// Needed whenever windows move, appear or vanish under a still pointer,
+    /// or clicks would go to whatever was there before.
+    pub fn refresh_pointer_focus(&mut self, time: u32) {
+        if self.input.drag.is_some() {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let pos = self.input.pointer;
         let under = self.surface_under(pos).map(|(s, loc, _)| (s, loc));
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(
@@ -136,13 +148,25 @@ impl MeniscusState {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let serial = SERIAL_COUNTER.next_serial();
+        if pressed {
+            self.input.buttons.insert(button);
+        } else {
+            self.input.buttons.remove(&button);
+        }
 
-        if !pressed && self.input.drag.take().is_some() && button == BTN_LEFT {
-            return; // end of a Mod+drag: the app never saw the press either
+        // While a window is being moved, no button reaches any app; letting
+        // go of the left button ends the move.
+        if self.input.drag.is_some() {
+            if !pressed && button == BTN_LEFT {
+                self.input.drag = None;
+                self.refresh_pointer_focus(time);
+            }
+            return;
         }
 
         if pressed && !pointer.is_grabbed() {
+            // Windows may have moved or appeared since the pointer last moved.
+            self.refresh_pointer_focus(time);
             let under = self.surface_under(self.input.pointer).map(|(_, _, id)| id);
             if let Some(id) = under {
                 if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
@@ -165,6 +189,7 @@ impl MeniscusState {
         } else {
             ButtonState::Released
         };
+        let serial = SERIAL_COUNTER.next_serial();
         pointer.button(
             self,
             &ButtonEvent {
@@ -175,6 +200,24 @@ impl MeniscusState {
             },
         );
         pointer.frame(self);
+    }
+
+    /// meniscus lost the keyboard and pointer to its host (e.g. Alt+Tab in
+    /// Plasma). The host won't tell us about keys and buttons let go while
+    /// we're away, so let go of everything now; otherwise Alt would stay
+    /// "held" and every click would become a move.
+    pub fn release_all_input(&mut self, time: u32) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            for code in keyboard.pressed_keys() {
+                self.key(code, false, time);
+            }
+        }
+        self.input.swallowed.clear();
+        self.input.drag = None;
+        let buttons: Vec<u32> = self.input.buttons.iter().copied().collect();
+        for button in buttons {
+            self.pointer_button(button, false, time);
+        }
     }
 
     /// Scrolling: always goes to the app under the pointer in milestone 1.

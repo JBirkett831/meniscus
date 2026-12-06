@@ -45,6 +45,7 @@ enum Command {
     Motion(f64, f64),
     Button(u32, bool),
     Key(u32, bool),
+    FocusLost,
     Stop,
 }
 
@@ -127,6 +128,11 @@ impl Headless {
         self.send(Command::Key(keycode, pressed));
     }
 
+    /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
+    pub fn focus_lost(&self) {
+        self.send(Command::FocusLost);
+    }
+
     fn send(&self, command: Command) {
         self.commands
             .send(command)
@@ -168,6 +174,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
         Command::Button(button, pressed) => state.pointer_button(button, pressed, time),
         Command::Key(code, pressed) => state.key(Keycode::new(code), pressed, time),
+        Command::FocusLost => state.release_all_input(time),
         Command::Stop => state.quit(),
     }
 }

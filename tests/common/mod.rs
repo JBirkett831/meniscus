@@ -20,6 +20,7 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::{self, WlOutput},
+        wl_pointer::{self, WlPointer},
         wl_registry::WlRegistry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -50,6 +51,9 @@ pub struct State {
     pub closed: HashSet<ObjectId>,
     pub popup_configured: HashSet<ObjectId>,
     pub keyboard_focus: Option<ObjectId>,
+    pub pointer_focus: Option<ObjectId>,
+    /// Every button event the client got: (surface under the pointer, button, pressed).
+    pub buttons: Vec<(Option<ObjectId>, u32, bool)>,
     pub output_size: Option<(i32, i32)>,
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
 }
@@ -271,9 +275,13 @@ impl Dispatch<WlSeat, ()> for State {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
-            && caps.contains(wl_seat::Capability::Keyboard)
         {
-            seat.get_keyboard(qh, ());
+            if caps.contains(wl_seat::Capability::Keyboard) {
+                seat.get_keyboard(qh, ());
+            }
+            if caps.contains(wl_seat::Capability::Pointer) {
+                seat.get_pointer(qh, ());
+            }
         }
     }
 }
@@ -290,6 +298,33 @@ impl Dispatch<WlKeyboard, ()> for State {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface.id()),
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface.id()),
+            wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(s),
+                ..
+            } => {
+                let pressed = s == wl_pointer::ButtonState::Pressed;
+                state
+                    .buttons
+                    .push((state.pointer_focus.clone(), button, pressed));
+            }
             _ => {}
         }
     }

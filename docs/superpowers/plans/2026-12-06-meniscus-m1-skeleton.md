@@ -195,6 +195,22 @@ The model only knows about `WindowId` (an opaque number the shell hands out), po
   to meniscus's log. The visual checks in Tasks 5–7 and the Task 8 acceptance
   need the owner at the screen.
 
+- **Independent review (2026-12-06), fixed:**
+  - a crash when an app sent a GPU buffer right after a frame (RefCell double borrow);
+  - keys and buttons stuck after the host took focus (Alt+Tab), which turned clicks into moves;
+  - a window that unmapped became an invisible ghost and could never come back;
+  - apps weren't told their output or scale, so they were blurry at scale 2;
+  - clicks went to stale surfaces when windows moved under a still pointer;
+  - any button release ended an Alt-drag;
+  - keyboard focus could disagree with the model after a menu closed;
+  - two slow leaks (popup bookkeeping, activation records).
+  Each fix that can be tested has a protocol test. These were checked by
+  removing the fix and watching the test fail.
+- **Known, not fixed:** after an Alt shortcut or Alt-drag, the app sees Alt go
+  down and up with nothing in between, so Firefox may toggle its menu bar.
+  This only happens while nested (the real session uses Super), so it's left
+  as is.
+
 ## Not in this milestone
 
 The drop shapes and shading, the size scale, wires, the half-ring, beads, animations, remembered positions, the DRM/udev backend, layer-shell, session lock, screencopy, Xwayland, and packaging. Each arrives in the milestone the spec assigns it (§7).
