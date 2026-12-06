@@ -1,0 +1,162 @@
+//! Key bindings: (modifiers, key) → action.
+//!
+//! Keys are xkb keysym numbers (plain `u32`), so this file needs no Wayland code.
+
+/// The key that starts every meniscus shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modifier {
+    /// Used when running inside Plasma, which keeps Super for itself.
+    Alt,
+    /// Used in the real Safyre session.
+    Super,
+}
+
+/// Which modifier keys are held.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    SpawnTerminal,
+    CloseFocused,
+    Quit,
+}
+
+pub mod keysym {
+    pub const RETURN: u32 = 0xff0d;
+    pub const Q: u32 = 0x0071;
+    pub const E: u32 = 0x0065;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Bindings {
+    modifier: Modifier,
+}
+
+impl Bindings {
+    pub fn new(modifier: Modifier) -> Self {
+        Self { modifier }
+    }
+
+    pub fn modifier(&self) -> Modifier {
+        self.modifier
+    }
+
+    /// Is the meniscus modifier held (and is it the only non-Shift modifier)?
+    pub fn modifier_held(&self, mods: Mods) -> bool {
+        if mods.ctrl {
+            return false;
+        }
+        match self.modifier {
+            Modifier::Alt => mods.alt && !mods.logo,
+            Modifier::Super => mods.logo && !mods.alt,
+        }
+    }
+
+    pub fn action(&self, mods: Mods, keysym: u32) -> Option<Action> {
+        if !self.modifier_held(mods) {
+            return None;
+        }
+        // With Shift held, xkb reports capital letters; compare in lower case.
+        let key = match keysym {
+            0x41..=0x5a => keysym + 0x20,
+            k => k,
+        };
+        match (mods.shift, key) {
+            (false, keysym::RETURN) => Some(Action::SpawnTerminal),
+            (false, keysym::Q) => Some(Action::CloseFocused),
+            (true, keysym::E) => Some(Action::Quit),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALT: Mods = Mods {
+        alt: true,
+        ctrl: false,
+        shift: false,
+        logo: false,
+    };
+    const ALT_SHIFT: Mods = Mods {
+        alt: true,
+        ctrl: false,
+        shift: true,
+        logo: false,
+    };
+    const SUPER: Mods = Mods {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        logo: true,
+    };
+    const SUPER_SHIFT: Mods = Mods {
+        alt: false,
+        ctrl: false,
+        shift: true,
+        logo: true,
+    };
+    const NONE: Mods = Mods {
+        alt: false,
+        ctrl: false,
+        shift: false,
+        logo: false,
+    };
+
+    #[test]
+    fn alt_bindings() {
+        let b = Bindings::new(Modifier::Alt);
+        assert_eq!(b.action(ALT, keysym::RETURN), Some(Action::SpawnTerminal));
+        assert_eq!(b.action(ALT, keysym::Q), Some(Action::CloseFocused));
+        assert_eq!(b.action(ALT_SHIFT, keysym::E), Some(Action::Quit));
+        // With Shift held xkb reports the capital letter.
+        assert_eq!(b.action(ALT_SHIFT, 0x0045), Some(Action::Quit));
+    }
+
+    #[test]
+    fn super_bindings_need_super_not_alt() {
+        let b = Bindings::new(Modifier::Super);
+        assert_eq!(b.action(SUPER, keysym::RETURN), Some(Action::SpawnTerminal));
+        assert_eq!(b.action(SUPER_SHIFT, keysym::E), Some(Action::Quit));
+        assert_eq!(b.action(ALT, keysym::RETURN), None);
+    }
+
+    #[test]
+    fn keys_without_the_modifier_go_to_the_app() {
+        let b = Bindings::new(Modifier::Alt);
+        assert_eq!(b.action(NONE, keysym::RETURN), None);
+        assert_eq!(b.action(NONE, keysym::Q), None);
+    }
+
+    #[test]
+    fn extra_modifiers_or_missing_shift_do_not_match() {
+        let b = Bindings::new(Modifier::Alt);
+        let alt_ctrl = Mods { ctrl: true, ..ALT };
+        assert_eq!(b.action(alt_ctrl, keysym::Q), None);
+        assert_eq!(b.action(ALT, keysym::E), None, "quit needs Shift");
+        assert_eq!(
+            b.action(ALT_SHIFT, keysym::Q),
+            None,
+            "close is without Shift"
+        );
+        assert_eq!(b.action(ALT, 0x0061), None, "unbound key");
+    }
+
+    #[test]
+    fn modifier_held() {
+        let b = Bindings::new(Modifier::Alt);
+        assert!(b.modifier_held(ALT));
+        assert!(b.modifier_held(ALT_SHIFT));
+        assert!(!b.modifier_held(NONE));
+        assert!(!b.modifier_held(Mods { ctrl: true, ..ALT }));
+        assert!(!Bindings::new(Modifier::Super).modifier_held(ALT));
+    }
+}

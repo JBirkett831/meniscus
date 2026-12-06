@@ -6,3 +6,4 @@
 //!   calls and draws what the model says.
 
 pub mod cli;
+pub mod model;
