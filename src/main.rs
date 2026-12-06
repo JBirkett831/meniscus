@@ -1,4 +1,7 @@
-use meniscus::cli;
+use meniscus::{
+    backend,
+    cli::{self, BackendKind},
+};
 use tracing_subscriber::EnvFilter;
 
 fn main() {
@@ -14,5 +17,12 @@ fn main() {
             std::process::exit(2);
         }
     };
-    tracing::info!(?args, "meniscus: nothing to run yet");
+
+    let result = match args.backend {
+        BackendKind::Winit => backend::winit::run(&args),
+    };
+    if let Err(err) = result {
+        eprintln!("meniscus: {err}");
+        std::process::exit(1);
+    }
 }

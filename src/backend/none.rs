@@ -1,0 +1,173 @@
+//! No screen at all: meniscus runs on a thread and tests drive it.
+//!
+//! Tests connect real Wayland clients over a socket pair, inject pointer and
+//! keyboard input, and read back the page as the model sees it.
+
+use std::{
+    os::unix::net::UnixStream,
+    sync::{Arc, mpsc},
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use smithay::{
+    input::keyboard::Keycode,
+    reexports::{
+        calloop::{
+            EventLoop,
+            channel::{self, Event, Sender},
+        },
+        wayland_server::Display,
+    },
+};
+
+use crate::{
+    model::{
+        Page, WindowId,
+        bindings::{Bindings, Modifier},
+    },
+    shell::{ClientState, MeniscusState},
+};
+
+/// Size of the pretend screen.
+pub const SIZE: (i32, i32) = (1920, 1080);
+
+/// What a test can see.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub page: Page,
+    pub keyboard_focus: Option<WindowId>,
+}
+
+enum Command {
+    AddClient(UnixStream),
+    Snapshot(mpsc::Sender<Snapshot>),
+    Motion(f64, f64),
+    Button(u32, bool),
+    Key(u32, bool),
+    Stop,
+}
+
+/// A running meniscus without a screen. Stops when dropped.
+pub struct Headless {
+    commands: Sender<Command>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Headless {
+    pub fn start() -> Self {
+        let (commands, receiver) = channel::channel::<Command>();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut event_loop = EventLoop::<MeniscusState>::try_new().expect("event loop");
+            let mut display = Display::<MeniscusState>::new().expect("display");
+            let mut state = MeniscusState::new(
+                &mut event_loop,
+                &mut display,
+                Bindings::new(Modifier::Alt),
+                SIZE,
+                false,
+            )
+            .expect("meniscus state");
+            event_loop
+                .handle()
+                .insert_source(receiver, |event, _, state| {
+                    let Event::Msg(command) = event else {
+                        state.quit();
+                        return;
+                    };
+                    run_command(state, command);
+                })
+                .expect("command channel");
+            ready_tx.send(()).ok();
+            while state.running {
+                if event_loop
+                    .dispatch(Some(Duration::from_millis(5)), &mut state)
+                    .is_err()
+                {
+                    break;
+                }
+                state.dispatch(&mut display);
+                if state.needs_redraw {
+                    state.send_frames();
+                    state.dispatch(&mut display);
+                }
+            }
+        });
+        ready_rx.recv().expect("headless meniscus failed to start");
+        Self {
+            commands,
+            thread: Some(thread),
+        }
+    }
+
+    /// A new client connection. Hand it to `wayland_client::Connection::from_socket`.
+    pub fn connect(&self) -> UnixStream {
+        let (ours, theirs) = UnixStream::pair().expect("socket pair");
+        self.send(Command::AddClient(ours));
+        theirs
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let (tx, rx) = mpsc::channel();
+        self.send(Command::Snapshot(tx));
+        rx.recv_timeout(Duration::from_secs(5)).expect("snapshot")
+    }
+
+    pub fn pointer_motion(&self, x: f64, y: f64) {
+        self.send(Command::Motion(x, y));
+    }
+
+    pub fn pointer_button(&self, button: u32, pressed: bool) {
+        self.send(Command::Button(button, pressed));
+    }
+
+    /// `keycode` is an xkb keycode (Linux evdev code + 8).
+    pub fn key(&self, keycode: u32, pressed: bool) {
+        self.send(Command::Key(keycode, pressed));
+    }
+
+    fn send(&self, command: Command) {
+        self.commands
+            .send(command)
+            .expect("headless meniscus stopped");
+    }
+}
+
+impl Drop for Headless {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Stop);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_command(state: &mut MeniscusState, command: Command) {
+    let time = state.now_ms();
+    match command {
+        Command::AddClient(stream) => {
+            if let Err(err) = state
+                .dh
+                .insert_client(stream, Arc::new(ClientState::default()))
+            {
+                tracing::warn!(?err, "test client rejected");
+            }
+        }
+        Command::Snapshot(reply) => {
+            let keyboard_focus = state
+                .seat
+                .get_keyboard()
+                .and_then(|k| k.current_focus())
+                .and_then(|s| state.window_id_for_surface(&s));
+            let _ = reply.send(Snapshot {
+                page: state.page_snapshot(),
+                keyboard_focus,
+            });
+        }
+        Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
+        Command::Button(button, pressed) => state.pointer_button(button, pressed, time),
+        Command::Key(code, pressed) => state.key(Keycode::new(code), pressed, time),
+        Command::Stop => state.quit(),
+    }
+}

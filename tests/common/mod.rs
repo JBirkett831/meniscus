@@ -1,0 +1,337 @@
+//! A tiny Wayland test client that talks to a headless meniscus.
+
+#![allow(dead_code)]
+
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    os::fd::AsFd,
+    time::{Duration, Instant},
+};
+
+use meniscus::backend::none::{Headless, Snapshot};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    backend::ObjectId,
+    delegate_noop,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::{self, WlOutput},
+        wl_registry::WlRegistry,
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::xdg::{
+    decoration::zv1::client::{
+        zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+        zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
+    },
+    shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::XdgPositioner,
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+
+pub const WIN_W: i32 = 200;
+pub const WIN_H: i32 = 100;
+
+#[derive(Default)]
+pub struct State {
+    pub configured: HashSet<ObjectId>,
+    pub closed: HashSet<ObjectId>,
+    pub popup_configured: HashSet<ObjectId>,
+    pub keyboard_focus: Option<ObjectId>,
+    pub output_size: Option<(i32, i32)>,
+    pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
+}
+
+pub struct Client {
+    pub conn: Connection,
+    pub queue: EventQueue<State>,
+    pub qh: QueueHandle<State>,
+    pub state: State,
+    pub globals: GlobalList,
+    pub compositor: WlCompositor,
+    pub shm: WlShm,
+    pub wm_base: XdgWmBase,
+}
+
+pub struct Toplevel {
+    pub surface: WlSurface,
+    pub xdg_surface: XdgSurface,
+    pub toplevel: XdgToplevel,
+}
+
+impl Client {
+    pub fn connect(meniscus: &Headless) -> Self {
+        let conn = Connection::from_socket(meniscus.connect()).expect("connect");
+        let (globals, queue) = registry_queue_init::<State>(&conn).expect("registry");
+        let qh = queue.handle();
+        let compositor = globals.bind(&qh, 4..=6, ()).expect("wl_compositor");
+        let shm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
+        let wm_base = globals.bind(&qh, 1..=5, ()).expect("xdg_wm_base");
+        let mut client = Self {
+            conn,
+            queue,
+            qh,
+            state: State::default(),
+            globals,
+            compositor,
+            shm,
+            wm_base,
+        };
+        client.roundtrip();
+        client
+    }
+
+    pub fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.state).expect("roundtrip");
+    }
+
+    pub fn bind_seat(&mut self) -> WlSeat {
+        let seat: WlSeat = self.globals.bind(&self.qh, 1..=7, ()).expect("wl_seat");
+        self.roundtrip();
+        self.roundtrip();
+        seat
+    }
+
+    /// A toplevel that has been configured but shows nothing yet.
+    pub fn unmapped_toplevel(&mut self) -> Toplevel {
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let xdg_surface = self.wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let toplevel = xdg_surface.get_toplevel(&self.qh, ());
+        surface.commit();
+        self.roundtrip();
+        assert!(
+            self.state.configured.contains(&xdg_surface.id()),
+            "no initial configure"
+        );
+        Toplevel {
+            surface,
+            xdg_surface,
+            toplevel,
+        }
+    }
+
+    /// A toplevel showing a WIN_W x WIN_H buffer.
+    pub fn mapped_toplevel(&mut self) -> Toplevel {
+        let t = self.unmapped_toplevel();
+        self.attach_buffer(&t.surface, WIN_W, WIN_H);
+        t
+    }
+
+    pub fn attach_buffer(&mut self, surface: &WlSurface, w: i32, h: i32) {
+        let size = (w * h * 4) as usize;
+        let path = std::env::temp_dir().join(format!(
+            "meniscus-test-{}-{}",
+            std::process::id(),
+            rand_suffix()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .expect("shm file");
+        std::fs::remove_file(&path).ok();
+        file.write_all(&vec![0x80; size]).expect("fill shm");
+        let pool = self
+            .shm
+            .create_pool(file.as_fd(), size as i32, &self.qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.qh, ());
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, w, h);
+        surface.commit();
+        self.roundtrip();
+        self.roundtrip();
+    }
+
+    pub fn popup(&mut self, parent: &Toplevel) -> (WlSurface, XdgSurface, XdgPopup) {
+        let positioner = self.wm_base.create_positioner(&self.qh, ());
+        positioner.set_size(50, 30);
+        positioner.set_anchor_rect(0, 0, 10, 10);
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let xdg_surface = self.wm_base.get_xdg_surface(&surface, &self.qh, ());
+        let popup = xdg_surface.get_popup(Some(&parent.xdg_surface), &positioner, &self.qh, ());
+        surface.commit();
+        self.roundtrip();
+        (surface, xdg_surface, popup)
+    }
+}
+
+/// Unique per buffer, even across test threads in one process.
+fn rand_suffix() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Wait until `check` holds for meniscus's snapshot (up to 2 seconds).
+pub fn eventually(meniscus: &Headless, check: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = meniscus.snapshot();
+        if check(&snap) || Instant::now() > deadline {
+            return snap;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for State {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: <WlRegistry as Proxy>::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for State {
+    fn event(
+        _: &mut Self,
+        wm: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        s: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            s.ack_configure(serial);
+            state.configured.insert(s.id());
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for State {
+    fn event(
+        state: &mut Self,
+        t: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Close = event {
+            state.closed.insert(t.id());
+        }
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for State {
+    fn event(
+        state: &mut Self,
+        p: &XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_popup::Event::Configure { .. } = event {
+            state.popup_configured.insert(p.id());
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for State {
+    fn event(
+        _: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+            && caps.contains(wl_seat::Capability::Keyboard)
+        {
+            seat.get_keyboard(qh, ());
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface.id()),
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Mode { width, height, .. } = event {
+            state.output_size = Some((width, height));
+        }
+    }
+}
+
+impl Dispatch<ZxdgToplevelDecorationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        d: &ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure {
+            mode: WEnum::Value(mode),
+        } = event
+        {
+            state.decoration_mode.insert(d.id(), mode);
+        }
+    }
+}
+
+delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore WlSurface);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ignore WlShmPool);
+delegate_noop!(State: ignore WlBuffer);
+delegate_noop!(State: ignore XdgPositioner);
+delegate_noop!(State: ignore ZxdgDecorationManagerV1);

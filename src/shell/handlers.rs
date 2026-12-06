@@ -1,0 +1,378 @@
+//! Smithay protocol handlers. Each `impl` answers one Wayland protocol.
+
+use std::os::fd::OwnedFd;
+
+use smithay::{
+    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    delegate_compositor, delegate_data_device, delegate_dmabuf, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_xdg_activation,
+    delegate_xdg_decoration, delegate_xdg_shell,
+    desktop::{
+        PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
+        find_popup_root_surface, get_popup_toplevel_coords,
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        pointer::{CursorImageStatus, Focus},
+    },
+    reexports::{
+        wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+        wayland_server::{
+            Client, Resource,
+            protocol::{wl_buffer::WlBuffer, wl_seat::WlSeat, wl_surface::WlSurface},
+        },
+    },
+    utils::{Rectangle, Serial},
+    wayland::seat::WaylandFocus,
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface,
+        },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        output::OutputHandler,
+        selection::{
+            SelectionHandler,
+            data_device::{
+                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
+                set_data_device_focus,
+            },
+            primary_selection::{
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+            },
+        },
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            decoration::XdgDecorationHandler,
+        },
+        shm::{ShmHandler, ShmState},
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
+    },
+};
+
+use super::{Activation, ClientState, MeniscusState};
+use crate::model::Size;
+
+impl CompositorHandler for MeniscusState {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client
+            .get_data::<ClientState>()
+            .expect("every client is created with ClientState")
+            .compositor_state
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        self.needs_redraw = true;
+
+        if !is_sync_subsurface(surface) {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            self.commit_toplevel(&root);
+        }
+
+        self.popups.commit(surface);
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
+            && !popup.is_initial_configure_sent()
+            && let Err(err) = popup.send_configure()
+        {
+            tracing::warn!(?err, "popup configure failed");
+        }
+    }
+}
+
+impl MeniscusState {
+    /// A toplevel's surface tree committed: configure it the first time, map it
+    /// once it has something to show, and track size changes after that.
+    fn commit_toplevel(&mut self, root: &WlSurface) {
+        if let Some(id) = self.window_id_for_surface(root) {
+            let Some(window) = self.window(id) else {
+                return;
+            };
+            window.on_commit();
+            let geo = window.geometry();
+            let size = Size::new(geo.size.w as f64, geo.size.h as f64);
+            if self.page.shape(id).map(|s| s.bounds().1) != Some(size) {
+                self.page.resize(id, size);
+            }
+            return;
+        }
+
+        let Some(index) = self
+            .unmapped
+            .iter()
+            .position(|w| w.wl_surface().as_deref() == Some(root))
+        else {
+            return;
+        };
+        let window = &self.unmapped[index];
+        window.on_commit();
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        if !toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+            return;
+        }
+        let has_buffer =
+            with_renderer_surface_state(root, |s| s.buffer().is_some()).unwrap_or(false);
+        if has_buffer {
+            let window = self.unmapped.remove(index);
+            self.map_window(window);
+        }
+    }
+
+    /// Keep a popup on screen: move it inside the page if it would stick out.
+    fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let kind = PopupKind::Xdg(popup.clone());
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            return;
+        };
+        let Some(id) = self.window_id_for_surface(&root) else {
+            return;
+        };
+        let Some(window_loc) = self.render_location(id) else {
+            return;
+        };
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        let page = self.page.size();
+        let mut target = Rectangle::from_size((page.w as i32, page.h as i32).into());
+        target.loc -= get_popup_toplevel_coords(&kind);
+        target.loc -= window_loc + window.geometry().loc;
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
+        });
+    }
+}
+
+impl BufferHandler for MeniscusState {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl DmabufHandler for MeniscusState {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    /// An app offers a GPU buffer: accept it only if the renderer can use it.
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: smithay::backend::allocator::dmabuf::Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        let ok = self
+            .dmabuf_importer
+            .as_mut()
+            .is_some_and(|import| import(&dmabuf));
+        if ok {
+            let _ = notifier.successful::<Self>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl ShmHandler for MeniscusState {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl XdgShellHandler for MeniscusState {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let window = Window::new_wayland_window(surface);
+        Self::configure_new_toplevel(&window);
+        self.unmapped.push(window);
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let wl = surface.wl_surface();
+        self.unmapped
+            .retain(|w| w.wl_surface().as_deref() != Some(wl));
+        if let Some(id) = self.window_id_for_surface(wl) {
+            self.remove_window(id);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.unconstrain_popup(&surface);
+        if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            tracing::warn!(?err, "could not track popup");
+        }
+    }
+
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        self.unconstrain_popup(&surface);
+        surface.send_repositioned(token);
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.needs_redraw = true;
+    }
+
+    /// A menu wants all input until it closes (clicking outside closes it).
+    fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+        let Some(seat) = Seat::<Self>::from_resource(&seat) else {
+            return;
+        };
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            return;
+        };
+        if self.window_id_for_surface(&root).is_none() {
+            return;
+        }
+        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+            return;
+        };
+
+        if let Some(keyboard) = seat.get_keyboard() {
+            if keyboard.is_grabbed()
+                && !(keyboard.has_grab(serial)
+                    || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
+            {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+        if let Some(pointer) = seat.get_pointer() {
+            if pointer.is_grabbed()
+                && !(pointer.has_grab(serial)
+                    || pointer.has_grab(grab.previous_serial().unwrap_or_else(|| grab.serial())))
+            {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+    }
+
+    // Apps may ask to move themselves (e.g. dragging a custom title bar).
+    // Meniscus moves windows with Mod+drag instead, so these are ignored.
+    fn move_request(&mut self, _surface: ToplevelSurface, _seat: WlSeat, _serial: Serial) {}
+}
+
+impl XdgDecorationHandler for MeniscusState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|s| s.decoration_mode = Some(DecorationMode::ServerSide));
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+        // Always server-side: the drop is the frame, apps draw no title bar.
+        toplevel.with_pending_state(|s| s.decoration_mode = Some(DecorationMode::ServerSide));
+        // A forced configure: the mode may not have changed, but this client
+        // has not been told it yet.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.request_mode(toplevel, DecorationMode::ServerSide);
+    }
+}
+
+impl SeatHandler for MeniscusState {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.seat_state
+    }
+
+    /// Copy and paste follow the keyboard: only the focused app sees the clipboard.
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|s| self.dh.get_client(s.id()).ok());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {
+        // Nested: the host desktop draws the pointer.
+    }
+}
+
+impl SelectionHandler for MeniscusState {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for MeniscusState {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for MeniscusState {}
+
+impl ServerDndGrabHandler for MeniscusState {
+    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
+}
+
+impl PrimarySelectionHandler for MeniscusState {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+impl OutputHandler for MeniscusState {}
+
+impl XdgActivationHandler for MeniscusState {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+
+    /// Recorded only; milestone 3 uses these to draw wires.
+    fn request_activation(
+        &mut self,
+        _token: XdgActivationToken,
+        token_data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        let target = self.window_id_for_surface(&surface);
+        tracing::debug!(app_id = ?token_data.app_id, ?target, "activation requested");
+        self.activations.push(Activation {
+            app_id: token_data.app_id.clone(),
+            target,
+        });
+    }
+}
+
+delegate_compositor!(MeniscusState);
+delegate_shm!(MeniscusState);
+delegate_dmabuf!(MeniscusState);
+delegate_xdg_shell!(MeniscusState);
+delegate_xdg_decoration!(MeniscusState);
+delegate_seat!(MeniscusState);
+delegate_data_device!(MeniscusState);
+delegate_primary_selection!(MeniscusState);
+delegate_output!(MeniscusState);
+delegate_xdg_activation!(MeniscusState);
