@@ -45,6 +45,8 @@ enum Command {
     Motion(f64, f64),
     Button(u32, bool),
     Key(u32, bool),
+    /// Vertical scroll, in logical px (positive = down).
+    Scroll(f64),
     FocusLost,
     Stop,
 }
@@ -128,6 +130,11 @@ impl Headless {
         self.send(Command::Key(keycode, pressed));
     }
 
+    /// Scroll vertically by `amount` logical px (positive = down), as a trackpad would.
+    pub fn scroll(&self, amount: f64) {
+        self.send(Command::Scroll(amount));
+    }
+
     /// The host took keyboard and pointer away (e.g. Alt+Tab in Plasma).
     pub fn focus_lost(&self) {
         self.send(Command::FocusLost);
@@ -174,6 +181,12 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
         Command::Button(button, pressed) => state.pointer_button(button, pressed, time),
         Command::Key(code, pressed) => state.key(Keycode::new(code), pressed, time),
+        Command::Scroll(amount) => {
+            let frame = smithay::input::pointer::AxisFrame::new(time)
+                .source(smithay::backend::input::AxisSource::Finger)
+                .value(smithay::backend::input::Axis::Vertical, amount);
+            state.pointer_axis(frame);
+        }
         Command::FocusLost => state.release_all_input(time),
         Command::Stop => state.quit(),
     }

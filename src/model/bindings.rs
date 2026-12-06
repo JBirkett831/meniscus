@@ -24,6 +24,8 @@ pub struct Mods {
 pub enum Action {
     SpawnTerminal,
     CloseFocused,
+    /// Spread the focused drop into a puddle, or back.
+    TogglePuddle,
     Quit,
 }
 
@@ -31,6 +33,7 @@ pub mod keysym {
     pub const RETURN: u32 = 0xff0d;
     pub const Q: u32 = 0x0071;
     pub const E: u32 = 0x0065;
+    pub const F: u32 = 0x0066;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +73,7 @@ impl Bindings {
         match (mods.shift, key) {
             (false, keysym::RETURN) => Some(Action::SpawnTerminal),
             (false, keysym::Q) => Some(Action::CloseFocused),
+            (false, keysym::F) => Some(Action::TogglePuddle),
             (true, keysym::E) => Some(Action::Quit),
             _ => None,
         }
@@ -116,6 +120,7 @@ mod tests {
         let b = Bindings::new(Modifier::Alt);
         assert_eq!(b.action(ALT, keysym::RETURN), Some(Action::SpawnTerminal));
         assert_eq!(b.action(ALT, keysym::Q), Some(Action::CloseFocused));
+        assert_eq!(b.action(ALT, keysym::F), Some(Action::TogglePuddle));
         assert_eq!(b.action(ALT_SHIFT, keysym::E), Some(Action::Quit));
         // With Shift held xkb reports the capital letter.
         assert_eq!(b.action(ALT_SHIFT, 0x0045), Some(Action::Quit));

@@ -56,7 +56,6 @@ use smithay::{
 use super::{Activation, ClientState, MeniscusState};
 
 const MAX_ACTIVATIONS: usize = 256;
-use crate::model::Size;
 
 impl CompositorHandler for MeniscusState {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -115,11 +114,7 @@ impl MeniscusState {
                 return;
             };
             window.on_commit();
-            let geo = window.geometry();
-            let size = Size::new(geo.size.w as f64, geo.size.h as f64);
-            if self.page.shape(id).map(|s| s.bounds().1) != Some(size) {
-                self.page.resize(id, size);
-            }
+            self.app_committed_size(id);
             return;
         }
 

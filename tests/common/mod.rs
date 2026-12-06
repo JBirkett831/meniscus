@@ -54,6 +54,10 @@ pub struct State {
     pub pointer_focus: Option<ObjectId>,
     /// Every button event the client got: (surface under the pointer, button, pressed).
     pub buttons: Vec<(Option<ObjectId>, u32, bool)>,
+    /// Scroll events the client got.
+    pub axis_events: usize,
+    /// Sizes from every xdg_toplevel.configure (0 x 0 = "your choice").
+    pub configure_sizes: Vec<(i32, i32)>,
     pub output_size: Option<(i32, i32)>,
     pub decoration_mode: HashMap<ObjectId, zxdg_toplevel_decoration_v1::Mode>,
 }
@@ -242,8 +246,14 @@ impl Dispatch<XdgToplevel, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Close = event {
-            state.closed.insert(t.id());
+        match event {
+            xdg_toplevel::Event::Close => {
+                state.closed.insert(t.id());
+            }
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                state.configure_sizes.push((width, height));
+            }
+            _ => {}
         }
     }
 }
@@ -315,6 +325,7 @@ impl Dispatch<WlPointer, ()> for State {
         match event {
             wl_pointer::Event::Enter { surface, .. } => state.pointer_focus = Some(surface.id()),
             wl_pointer::Event::Leave { .. } => state.pointer_focus = None,
+            wl_pointer::Event::Axis { .. } => state.axis_events += 1,
             wl_pointer::Event::Button {
                 button,
                 state: WEnum::Value(s),

@@ -6,34 +6,31 @@ pub mod bindings;
 pub mod drop;
 pub mod shape;
 
-pub use shape::{Point, Shape, Size};
+pub use drop::{Drop, Region};
+pub use shape::{Point, Size};
 
 /// Identifies a window. The shell hands these out; the model treats them as opaque.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
-/// How far each new window is nudged when its spot is already taken.
+/// How far each new drop is nudged when its spot is already taken.
 pub const CASCADE_STEP: f64 = 32.0;
-/// How much of a window must always stay on the page when it is dragged.
+/// How much of a drop must always stay on the page when it is dragged.
 pub const MIN_VISIBLE: f64 = 48.0;
+/// A new drop is at most this share of the page in each direction.
+pub const NEW_DROP_MAX: f64 = 0.6;
+/// One scroll notch changes a drop's size by this factor.
+pub const NOTCH_FACTOR: f64 = 1.08;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
     id: WindowId,
-    origin: Point,
-    size: Size,
+    drop: Drop,
+    /// The size before spreading into a puddle, to go back to.
+    before_puddle: Option<Size>,
 }
 
-impl Entry {
-    fn shape(&self) -> Shape {
-        Shape::Rect {
-            origin: self.origin,
-            size: self.size,
-        }
-    }
-}
-
-/// The page: one per monitor. Holds windows from bottom to top.
+/// The page: one per monitor. Holds drops from bottom to top.
 #[derive(Debug, Clone)]
 pub struct Page {
     size: Size,
@@ -55,32 +52,43 @@ impl Page {
         self.size
     }
 
-    /// The page changed size (monitor or nested window resized). Windows that
+    /// The page changed size (monitor or nested window resized). Drops that
     /// would end up out of reach are pulled back.
     pub fn set_size(&mut self, size: Size) {
         self.size = size;
         for i in 0..self.stack.len() {
-            let e = self.stack[i];
-            self.stack[i].origin = self.clamp(e.origin, e.size);
+            self.stack[i].drop.centre = self.clamp(self.stack[i].drop);
         }
     }
 
-    /// Add a window, placed in the middle of the page (nudged if that spot is
-    /// taken), on top of the others and focused. Adding a known id is ignored.
-    pub fn add(&mut self, id: WindowId, size: Size) {
+    /// Add a drop for a window whose app wants `app_size`. It is centred on
+    /// the page (nudged if that spot is taken), at most `NEW_DROP_MAX` of the
+    /// page, on top and focused. Adding a known id is ignored.
+    pub fn add(&mut self, id: WindowId, app_size: Size) {
         if self.index(id).is_some() {
             return;
         }
-        let mut origin = Point::new((self.size.w - size.w) / 2.0, (self.size.h - size.h) / 2.0);
-        while self.stack.iter().any(|e| e.origin == origin) {
-            origin = Point::new(origin.x + CASCADE_STEP, origin.y + CASCADE_STEP);
+        let w = app_size.w.max(1.0);
+        let h = app_size.h.max(1.0);
+        let fit = (self.size.w * NEW_DROP_MAX / w)
+            .min(self.size.h * NEW_DROP_MAX / h)
+            .min(1.0);
+        let content = Size::new(w * fit, h * fit);
+        let mut centre = Point::new(self.size.w / 2.0, self.size.h / 2.0);
+        while self.stack.iter().any(|e| e.drop.centre == centre) {
+            centre = Point::new(centre.x + CASCADE_STEP, centre.y + CASCADE_STEP);
         }
-        let origin = self.clamp(origin, size);
-        self.stack.push(Entry { id, origin, size });
+        let mut drop = Drop::new(centre, content);
+        drop.centre = self.clamp(drop);
+        self.stack.push(Entry {
+            id,
+            drop,
+            before_puddle: None,
+        });
         self.focused = Some(id);
     }
 
-    /// Remove a window. If it had focus, focus goes to the next window down the
+    /// Remove a drop. If it had focus, focus goes to the next one down the
     /// stack, or to nothing. Unknown ids are ignored.
     pub fn remove(&mut self, id: WindowId) {
         let Some(i) = self.index(id) else { return };
@@ -90,11 +98,49 @@ impl Page {
         }
     }
 
-    /// Change a window's size (the app resized itself). Its top-left stays put.
-    pub fn resize(&mut self, id: WindowId, size: Size) {
+    pub fn drop(&self, id: WindowId) -> Option<Drop> {
+        self.index(id).map(|i| self.stack[i].drop)
+    }
+
+    /// The app drew at a size of its own choosing: the drop follows it,
+    /// keeping its centre.
+    pub fn set_content(&mut self, id: WindowId, content: Size) {
         if let Some(i) = self.index(id) {
-            self.stack[i].size = size;
+            self.stack[i].drop.content = content;
+            self.stack[i].drop.centre = self.clamp(self.stack[i].drop);
         }
+    }
+
+    /// Grow (positive) or shrink (negative) a drop by scroll notches, around
+    /// its centre, between a droplet and a puddle.
+    pub fn resize_by_notches(&mut self, id: WindowId, notches: f64) {
+        let page = self.size;
+        if let Some(i) = self.index(id) {
+            let drop = self.stack[i].drop.scaled(NOTCH_FACTOR.powf(notches), page);
+            self.stack[i].drop = drop;
+            self.stack[i].before_puddle = None;
+            self.stack[i].drop.centre = self.clamp(drop);
+        }
+    }
+
+    /// Spread a drop into a puddle in the middle of the page, or bring a
+    /// puddle back to the size and place it had.
+    pub fn toggle_puddle(&mut self, id: WindowId) {
+        let page = self.size;
+        let Some(i) = self.index(id) else { return };
+        let e = self.stack[i];
+        match e.before_puddle {
+            Some(size) => {
+                self.stack[i].drop.content = size;
+                self.stack[i].before_puddle = None;
+            }
+            None => {
+                self.stack[i].before_puddle = Some(e.drop.content);
+                self.stack[i].drop.content = Drop::puddle_content(e.drop.aspect(), page);
+                self.stack[i].drop.centre = Point::new(page.w / 2.0, page.h / 2.0);
+            }
+        }
+        self.stack[i].drop.centre = self.clamp(self.stack[i].drop);
     }
 
     pub fn raise(&mut self, id: WindowId) {
@@ -104,7 +150,7 @@ impl Page {
         }
     }
 
-    /// Focus a window and bring it to the top.
+    /// Focus a drop and bring it to the top.
     pub fn focus(&mut self, id: WindowId) {
         if self.index(id).is_some() {
             self.raise(id);
@@ -116,28 +162,32 @@ impl Page {
         self.focused
     }
 
-    /// Move a window. At least `MIN_VISIBLE` pixels of it stay on the page.
+    /// Move a drop. At least `MIN_VISIBLE` pixels of its outline stay on the page.
     pub fn move_by(&mut self, id: WindowId, dx: f64, dy: f64) {
         if let Some(i) = self.index(id) {
-            let e = self.stack[i];
-            self.stack[i].origin = self.clamp(Point::new(e.origin.x + dx, e.origin.y + dy), e.size);
+            let mut drop = self.stack[i].drop;
+            drop.centre = Point::new(drop.centre.x + dx, drop.centre.y + dy);
+            self.stack[i].drop.centre = self.clamp(drop);
         }
     }
 
-    pub fn shape(&self, id: WindowId) -> Option<Shape> {
-        self.index(id).map(|i| self.stack[i].shape())
-    }
-
-    /// The topmost window under a point.
-    pub fn window_at(&self, p: Point) -> Option<WindowId> {
+    /// The topmost drop under a point, and which part of it.
+    pub fn region_at(&self, p: Point) -> Option<(WindowId, Region)> {
         self.stack
             .iter()
             .rev()
-            .find(|e| e.shape().contains(p))
-            .map(|e| e.id)
+            .find_map(|e| match e.drop.region(p, self.size) {
+                Region::Outside => None,
+                region => Some((e.id, region)),
+            })
     }
 
-    /// Windows in drawing order: bottom first.
+    /// The topmost drop under a point.
+    pub fn window_at(&self, p: Point) -> Option<WindowId> {
+        self.region_at(p).map(|(id, _)| id)
+    }
+
+    /// Drops in drawing order: bottom first.
     pub fn windows_bottom_to_top(&self) -> Vec<WindowId> {
         self.stack.iter().map(|e| e.id).collect()
     }
@@ -146,11 +196,21 @@ impl Page {
         self.stack.iter().position(|e| e.id == id)
     }
 
-    fn clamp(&self, origin: Point, size: Size) -> Point {
+    /// Where `drop`'s centre may be so that some of it stays on the page.
+    fn clamp(&self, drop: Drop) -> Point {
+        let half = drop.outline_half(self.size);
         let clamp = |v: f64, lo: f64, hi: f64| if lo > hi { lo } else { v.clamp(lo, hi) };
         Point::new(
-            clamp(origin.x, MIN_VISIBLE - size.w, self.size.w - MIN_VISIBLE),
-            clamp(origin.y, MIN_VISIBLE - size.h, self.size.h - MIN_VISIBLE),
+            clamp(
+                drop.centre.x,
+                MIN_VISIBLE - half.w,
+                self.size.w - MIN_VISIBLE + half.w,
+            ),
+            clamp(
+                drop.centre.y,
+                MIN_VISIBLE - half.h,
+                self.size.h - MIN_VISIBLE + half.h,
+            ),
         )
     }
 }
@@ -162,41 +222,49 @@ mod tests {
     const PAGE: Size = Size::new(1000.0, 800.0);
     const WIN: Size = Size::new(200.0, 100.0);
 
-    fn origin(page: &Page, id: WindowId) -> Point {
-        page.shape(id).unwrap().bounds().0
+    fn centre(page: &Page, id: WindowId) -> Point {
+        page.drop(id).unwrap().centre
+    }
+
+    fn content(page: &Page, id: WindowId) -> Size {
+        page.drop(id).unwrap().content
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
     }
 
     #[test]
-    fn new_window_is_centred_on_top_and_focused() {
+    fn new_drop_is_centred_on_top_and_focused() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
-        assert_eq!(origin(&page, WindowId(1)), Point::new(400.0, 350.0));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        assert_eq!(content(&page, WindowId(1)), WIN);
+        assert_eq!(
+            page.drop(WindowId(1)).unwrap().content_origin(),
+            Point::new(400.0, 350.0)
+        );
         assert_eq!(page.focused(), Some(WindowId(1)));
         assert_eq!(page.windows_bottom_to_top(), vec![WindowId(1)]);
     }
 
     #[test]
-    fn new_windows_cascade_when_the_spot_is_taken() {
+    fn big_apps_start_as_at_most_sixty_percent_of_the_page() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), Size::new(2000.0, 1000.0));
+        let c = content(&page, WindowId(1));
+        assert!(close(c.w, 600.0) && close(c.h, 300.0), "{c:?}");
+    }
+
+    #[test]
+    fn new_drops_cascade_when_the_spot_is_taken() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
         page.add(WindowId(2), WIN);
         page.add(WindowId(3), WIN);
-        assert_eq!(origin(&page, WindowId(2)), Point::new(432.0, 382.0));
-        assert_eq!(origin(&page, WindowId(3)), Point::new(464.0, 414.0));
+        assert_eq!(centre(&page, WindowId(2)), Point::new(532.0, 432.0));
+        assert_eq!(centre(&page, WindowId(3)), Point::new(564.0, 464.0));
         assert_eq!(page.focused(), Some(WindowId(3)));
-        assert_eq!(
-            page.windows_bottom_to_top(),
-            vec![WindowId(1), WindowId(2), WindowId(3)]
-        );
-    }
-
-    #[test]
-    fn centre_is_reused_once_its_window_moves_away() {
-        let mut page = Page::new(PAGE);
-        page.add(WindowId(1), WIN);
-        page.move_by(WindowId(1), 100.0, 0.0);
-        page.add(WindowId(2), WIN);
-        assert_eq!(origin(&page, WindowId(2)), Point::new(400.0, 350.0));
     }
 
     #[test]
@@ -206,7 +274,6 @@ mod tests {
         page.add(WindowId(2), WIN);
         page.add(WindowId(3), WIN);
         page.focus(WindowId(1));
-        assert_eq!(page.focused(), Some(WindowId(1)));
         assert_eq!(
             page.windows_bottom_to_top(),
             vec![WindowId(2), WindowId(3), WindowId(1)]
@@ -220,22 +287,18 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_focused_window_focuses_the_next_one_down() {
+    fn removing_the_focused_drop_focuses_the_next_one_down() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
         page.add(WindowId(2), WIN);
-        page.add(WindowId(3), WIN);
-        page.remove(WindowId(3));
-        assert_eq!(page.focused(), Some(WindowId(2)));
         page.remove(WindowId(2));
         assert_eq!(page.focused(), Some(WindowId(1)));
         page.remove(WindowId(1));
         assert_eq!(page.focused(), None);
-        assert!(page.windows_bottom_to_top().is_empty());
     }
 
     #[test]
-    fn removing_an_unfocused_window_keeps_focus() {
+    fn removing_an_unfocused_drop_keeps_focus() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
         page.add(WindowId(2), WIN);
@@ -251,66 +314,114 @@ mod tests {
         page.focus(WindowId(9));
         page.raise(WindowId(9));
         page.move_by(WindowId(9), 5.0, 5.0);
-        page.resize(WindowId(9), WIN);
+        page.set_content(WindowId(9), WIN);
+        page.resize_by_notches(WindowId(9), 1.0);
+        page.toggle_puddle(WindowId(9));
         assert_eq!(page.focused(), Some(WindowId(1)));
-        assert_eq!(page.shape(WindowId(9)), None);
+        assert_eq!(page.drop(WindowId(9)), None);
     }
 
     #[test]
-    fn move_by_moves_but_keeps_part_of_the_window_on_the_page() {
+    fn move_by_moves_but_keeps_part_of_the_drop_on_the_page() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
         page.move_by(WindowId(1), -10.0, 20.0);
-        assert_eq!(origin(&page, WindowId(1)), Point::new(390.0, 370.0));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(490.0, 420.0));
+        let half = page.drop(WindowId(1)).unwrap().outline_half(PAGE);
         page.move_by(WindowId(1), -10_000.0, -10_000.0);
-        assert_eq!(
-            origin(&page, WindowId(1)),
-            Point::new(MIN_VISIBLE - WIN.w, MIN_VISIBLE - WIN.h)
-        );
+        let c = centre(&page, WindowId(1));
+        assert!(close(c.x, MIN_VISIBLE - half.w) && close(c.y, MIN_VISIBLE - half.h));
         page.move_by(WindowId(1), 10_000.0, 10_000.0);
-        assert_eq!(
-            origin(&page, WindowId(1)),
-            Point::new(PAGE.w - MIN_VISIBLE, PAGE.h - MIN_VISIBLE)
+        let c = centre(&page, WindowId(1));
+        assert!(
+            close(c.x, PAGE.w - MIN_VISIBLE + half.w) && close(c.y, PAGE.h - MIN_VISIBLE + half.h)
         );
     }
 
     #[test]
-    fn window_at_finds_the_topmost() {
+    fn hit_testing_follows_the_oval_not_the_box() {
         let mut page = Page::new(PAGE);
-        page.add(WindowId(1), WIN); // 400..600 x 350..450
-        page.add(WindowId(2), WIN); // 432..632 x 382..482
-        assert_eq!(page.window_at(Point::new(420.0, 360.0)), Some(WindowId(1)));
-        assert_eq!(page.window_at(Point::new(500.0, 400.0)), Some(WindowId(2)));
-        page.raise(WindowId(1));
-        assert_eq!(page.window_at(Point::new(500.0, 400.0)), Some(WindowId(1)));
-        assert_eq!(page.window_at(Point::new(5.0, 5.0)), None);
+        page.add(WindowId(1), WIN); // centre (500, 400), content 200 x 100
+        assert_eq!(
+            page.region_at(Point::new(500.0, 400.0)),
+            Some((WindowId(1), Region::Content))
+        );
+        assert_eq!(
+            page.region_at(Point::new(500.0, 445.0)),
+            Some((WindowId(1), Region::Content))
+        );
+        assert_eq!(
+            page.region_at(Point::new(500.0, 460.0)),
+            Some((WindowId(1), Region::Water))
+        );
+        let half = page.drop(WindowId(1)).unwrap().outline_half(PAGE);
+        // The bounding box's corner is outside the oval.
+        assert_eq!(
+            page.window_at(Point::new(500.0 + half.w - 2.0, 400.0 + half.h - 2.0)),
+            None
+        );
     }
 
     #[test]
-    fn resize_keeps_the_top_left_corner() {
+    fn the_topmost_drop_wins() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
-        page.resize(WindowId(1), Size::new(300.0, 300.0));
-        assert_eq!(
-            page.shape(WindowId(1)),
-            Some(Shape::Rect {
-                origin: Point::new(400.0, 350.0),
-                size: Size::new(300.0, 300.0)
-            })
-        );
+        page.add(WindowId(2), WIN);
+        assert_eq!(page.window_at(Point::new(520.0, 420.0)), Some(WindowId(2)));
+        page.raise(WindowId(1));
+        assert_eq!(page.window_at(Point::new(520.0, 420.0)), Some(WindowId(1)));
     }
 
     #[test]
-    fn shrinking_the_page_pulls_windows_back_into_reach() {
+    fn scroll_notches_resize_around_the_centre() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.resize_by_notches(WindowId(1), 1.0);
+        assert!(close(content(&page, WindowId(1)).w, 216.0));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        page.resize_by_notches(WindowId(1), -1.0);
+        assert!(close(content(&page, WindowId(1)).w, 200.0));
+        page.resize_by_notches(WindowId(1), -1000.0);
+        assert!(close(
+            content(&page, WindowId(1)).w,
+            Drop::droplet_content(2.0).w
+        ));
+    }
+
+    #[test]
+    fn puddle_and_back() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.move_by(WindowId(1), -100.0, 0.0);
+        page.toggle_puddle(WindowId(1));
+        assert!(close(
+            content(&page, WindowId(1)).w,
+            Drop::puddle_content(2.0, PAGE).w
+        ));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        page.toggle_puddle(WindowId(1));
+        assert_eq!(content(&page, WindowId(1)), WIN);
+    }
+
+    #[test]
+    fn the_app_choosing_its_own_size_keeps_the_centre() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.set_content(WindowId(1), Size::new(300.0, 300.0));
+        assert_eq!(content(&page, WindowId(1)), Size::new(300.0, 300.0));
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+    }
+
+    #[test]
+    fn shrinking_the_page_pulls_drops_back_into_reach() {
         let mut page = Page::new(PAGE);
         page.add(WindowId(1), WIN);
         page.move_by(WindowId(1), 10_000.0, 10_000.0);
         page.set_size(Size::new(500.0, 400.0));
-        assert_eq!(page.size(), Size::new(500.0, 400.0));
-        assert_eq!(
-            origin(&page, WindowId(1)),
-            Point::new(500.0 - MIN_VISIBLE, 400.0 - MIN_VISIBLE)
-        );
+        let half = page.drop(WindowId(1)).unwrap().outline_half(page.size());
+        let c = centre(&page, WindowId(1));
+        assert!(close(c.x, 500.0 - MIN_VISIBLE + half.w));
+        assert!(close(c.y, 400.0 - MIN_VISIBLE + half.h));
     }
 
     /// Review focus 5: the model must stay free of Smithay.

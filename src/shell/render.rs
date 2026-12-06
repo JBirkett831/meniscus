@@ -1,16 +1,25 @@
-//! Drawing: the page, then each window in the model's order.
+//! Drawing: the page, then each drop in the model's order. A drop is its
+//! water and shadow, the app inside it (shrunk in a mini view), and the
+//! highlight on top.
 
 use std::time::Duration;
 
 use smithay::{
     backend::renderer::{
-        Color32F, ImportAll, Renderer,
-        element::{AsRenderElements, surface::WaylandSurfaceRenderElement},
+        Color32F,
+        element::{
+            AsRenderElements, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
+        },
+        gles::{GlesRenderer, element::PixelShaderElement},
     },
     utils::Scale,
 };
 
-use super::MeniscusState;
+use super::{
+    MeniscusState,
+    drops::{DropShaders, MeniscusElement},
+};
+use crate::model::{Drop, Size};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art).
 pub const PAGE: Color32F = Color32F::new(
@@ -20,34 +29,96 @@ pub const PAGE: Color32F = Color32F::new(
     1.0,
 );
 
+/// A drop's shader elements, reused while the drop doesn't change so the
+/// damage tracker knows nothing needs redrawing.
+pub(crate) struct CachedDrop {
+    key: (Drop, Size, u64),
+    under: PixelShaderElement,
+    over: PixelShaderElement,
+}
+
 impl MeniscusState {
     /// Everything to draw, topmost first (the order Smithay's damage tracker wants).
-    pub fn render_elements<R>(
-        &self,
-        renderer: &mut R,
+    pub fn render_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
         scale: f64,
-    ) -> Vec<WaylandSurfaceRenderElement<R>>
-    where
-        R: Renderer + ImportAll,
-        R::TextureId: Clone + 'static,
-    {
+    ) -> Vec<MeniscusElement> {
+        let shaders = match DropShaders::get(renderer) {
+            Ok(shaders) => Some(shaders),
+            Err(err) => {
+                tracing::error!(
+                    ?err,
+                    "drop shaders failed to compile; drawing apps without drops"
+                );
+                None
+            }
+        };
+        let page = self.page.size();
         let mut elements = Vec::new();
-        for (id, window) in self.windows_bottom_to_top().into_iter().rev() {
-            let Some(loc) = self.render_location(id) else {
+        for id in self.page.windows_bottom_to_top().into_iter().rev() {
+            let (Some(window), Some(loc), Some(drop)) = (
+                self.window(id).cloned(),
+                self.render_location(id),
+                self.page.drop(id),
+            ) else {
                 continue;
             };
-            elements.extend(window.render_elements::<WaylandSurfaceRenderElement<R>>(
+
+            let cached = shaders.as_ref().map(|shaders| {
+                let key = (drop, page, scale.to_bits());
+                match self.drop_cache.get(&id) {
+                    Some(c) if c.key == key => (c.under.clone(), c.over.clone()),
+                    _ => {
+                        let under = shaders.under(&drop, page, scale);
+                        let over = shaders.over(&drop, page, scale);
+                        self.drop_cache.insert(
+                            id,
+                            CachedDrop {
+                                key,
+                                under: under.clone(),
+                                over: over.clone(),
+                            },
+                        );
+                        (under, over)
+                    }
+                }
+            });
+
+            if let Some((_, over)) = &cached {
+                elements.push(MeniscusElement::Shader(over.clone()));
+            }
+            let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = window.render_elements(
                 renderer,
                 loc.to_f64().to_physical_precise_round(scale),
                 Scale::from(scale),
                 1.0,
-            ));
+            );
+            match self.mini_scale(id) {
+                Some(mini) => {
+                    // Live mini view: the app keeps its minimum size and is
+                    // drawn shrunk into the drop, around the content's corner.
+                    let o = drop.content_origin();
+                    let origin =
+                        smithay::utils::Point::<f64, smithay::utils::Logical>::from((o.x, o.y))
+                            .to_physical_precise_round(scale);
+                    elements.extend(app.into_iter().map(|e| {
+                        MeniscusElement::Scaled(RescaleRenderElement::from_element(e, origin, mini))
+                    }));
+                }
+                None => elements.extend(app.into_iter().map(MeniscusElement::Surface)),
+            }
+            if let Some((under, _)) = cached {
+                elements.push(MeniscusElement::Shader(under));
+            }
         }
         elements
     }
 
     /// Tell every app its last frame is on screen, so it can draw the next.
+    /// Also the once-per-frame moment to ask apps for new sizes.
     pub fn send_frames(&mut self) {
+        self.configure_sizes();
         // New popups and subsurfaces need their output and scale too.
         self.update_surface_outputs();
         let time = self.start.elapsed();

@@ -14,9 +14,29 @@ use smithay::{
 
 use super::MeniscusState;
 use crate::model::{
-    WindowId,
+    Region, WindowId,
     bindings::{Action, Mods},
 };
+
+/// Below this content width a drop resizes from anywhere: there's no app
+/// left to scroll.
+pub const TINY_DROP: f64 = 48.0;
+/// Trackpad scroll distance (logical px) that counts as one notch.
+pub const PX_PER_NOTCH: f64 = 15.0;
+
+/// How many notches to grow (positive) or shrink (negative) for a scroll.
+/// Scrolling up or away grows the drop.
+pub fn scroll_notches(frame: &AxisFrame) -> f64 {
+    let (h, v) = frame.axis;
+    let amount = if v != 0.0 { v } else { h };
+    match frame.v120 {
+        Some((h120, v120)) if v120 != 0 || h120 != 0 => {
+            let v = if v120 != 0 { v120 } else { h120 };
+            -(v as f64) / 120.0
+        }
+        _ => -amount / PX_PER_NOTCH,
+    }
+}
 
 /// The left mouse button (Linux input event code BTN_LEFT).
 pub const BTN_LEFT: u32 = 0x110;
@@ -30,6 +50,8 @@ pub(crate) struct InputState {
     swallowed: HashSet<u32>,
     /// Pointer buttons currently held down.
     buttons: HashSet<u32>,
+    /// Buttons whose press only focused a drop; their release stays hidden too.
+    focus_only: HashSet<u32>,
 }
 
 impl MeniscusState {
@@ -99,6 +121,14 @@ impl MeniscusState {
         match action {
             Action::SpawnTerminal => self.spawn(&["kitty".to_string()]),
             Action::CloseFocused => self.close_focused(),
+            Action::TogglePuddle => {
+                if let Some(id) = self.page.focused() {
+                    self.page.toggle_puddle(id);
+                    self.needs_redraw = true;
+                    let time = self.now_ms();
+                    self.refresh_pointer_focus(time);
+                }
+            }
             Action::Quit => self.quit(),
         }
     }
@@ -167,8 +197,8 @@ impl MeniscusState {
         if pressed && !pointer.is_grabbed() {
             // Windows may have moved or appeared since the pointer last moved.
             self.refresh_pointer_focus(time);
-            let under = self.surface_under(self.input.pointer).map(|(_, _, id)| id);
-            if let Some(id) = under {
+            if let Some(hit) = self.hit(self.input.pointer) {
+                let id = hit.id;
                 if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
                     self.page.focus(id);
                     self.sync_focus();
@@ -181,7 +211,15 @@ impl MeniscusState {
                     self.page.focus(id);
                     self.sync_focus();
                 }
+                // Clicks on the water, or on a mini view, only focus the drop.
+                if hit.surface.is_none() {
+                    self.input.focus_only.insert(button);
+                    return;
+                }
             }
+        }
+        if !pressed && self.input.focus_only.remove(&button) {
+            return;
         }
 
         let state = if pressed {
@@ -214,17 +252,40 @@ impl MeniscusState {
         }
         self.input.swallowed.clear();
         self.input.drag = None;
+        self.input.focus_only.clear();
         let buttons: Vec<u32> = self.input.buttons.iter().copied().collect();
         for button in buttons {
             self.pointer_button(button, false, time);
         }
     }
 
-    /// Scrolling: always goes to the app under the pointer in milestone 1.
+    /// Scrolling: over the water ring (or anywhere with Mod held, or over a
+    /// drop too small to use) it resizes the drop; otherwise it goes to the app.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if !pointer.is_grabbed()
+            && let Some(hit) = self.hit(self.input.pointer)
+        {
+            let tiny = self
+                .page
+                .drop(hit.id)
+                .is_some_and(|d| d.content.w < TINY_DROP);
+            let resize = hit.region == Region::Water
+                || hit.surface.is_none()
+                || tiny
+                || self.bindings.modifier_held(self.mods());
+            if resize {
+                let notches = scroll_notches(&frame);
+                if notches != 0.0 {
+                    self.page.resize_by_notches(hit.id, notches);
+                    self.needs_redraw = true;
+                    self.refresh_pointer_focus(frame.time);
+                }
+                return;
+            }
+        }
         pointer.axis(self, frame);
         pointer.frame(self);
     }
