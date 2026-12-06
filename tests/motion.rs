@@ -8,7 +8,7 @@ use meniscus::{
     backend::none::Headless,
     model::{
         WindowId,
-        motion::{BEAD_POP, CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
+        motion::{BEAD_TRAVEL, CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
     },
     shell::input::BTN_LEFT,
 };
@@ -293,7 +293,7 @@ fn alt_m(meniscus: &Headless) {
 }
 
 #[test]
-fn a_bead_hanging_from_a_returning_drop_appears_after_it() {
+fn a_bead_hanging_from_a_returning_drop_travels_out_of_it_after_it_returns() {
     let meniscus = Headless::start();
     meniscus.set_clock(0);
     let mut client = Client::connect(&meniscus);
@@ -321,7 +321,7 @@ fn a_bead_hanging_from_a_returning_drop_appears_after_it() {
     let snap = eventually(&meniscus, |s| !s.page.is_away(A));
     assert_eq!(snap.page.bead_anchor(B), Some(A));
     assert_eq!(snap.appearing, vec![(B, 6_000 + RESTORE as u64)]);
-    meniscus.set_clock(6_000 + RESTORE as u64 + BEAD_POP as u64);
+    meniscus.set_clock(6_000 + RESTORE as u64 + BEAD_TRAVEL as u64);
     let snap = meniscus.snapshot();
     assert!(snap.appearing.is_empty());
     assert!(!snap.animating);

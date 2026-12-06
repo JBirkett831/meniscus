@@ -4,7 +4,7 @@
 use super::MeniscusState;
 use crate::model::{
     Drop, WindowId,
-    motion::{BEAD_POP, BECOMES_TRAVEL, Motion, MotionKind, RESTORE, bead_pop},
+    motion::{BEAD_TRAVEL, BECOMES_TRAVEL, Motion, MotionKind, RESTORE, bead_travel},
 };
 
 /// A drop that has left the page but is still on its way out: a closed
@@ -136,20 +136,28 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
-    /// How big bead `id` is drawn now: 0 while it waits to appear, then
-    /// popping in, else 1.
-    pub fn bead_size(&self, id: WindowId) -> f64 {
-        match self.appearing.get(&id) {
-            Some(&start) => {
-                let now = self.motion_now();
-                if now < start {
-                    0.0
-                } else {
-                    bead_pop((now - start) as f64)
-                }
-            }
-            None => 1.0,
+    /// Where bead `id` is drawn now: `None` while it waits for the drop it
+    /// hangs from to grow back (or while it shrinks in), then travelling out
+    /// of that drop along its wire, then at its spot.
+    pub fn bead_shown_at(&self, id: WindowId) -> Option<crate::model::Point> {
+        if self.going_away(id) {
+            return None;
         }
+        let spot = self.page.bead_position(id)?;
+        let Some(&start) = self.appearing.get(&id) else {
+            return Some(spot);
+        };
+        let now = self.motion_now();
+        if now < start {
+            return None;
+        }
+        let from = self
+            .page
+            .bead_anchor(id)
+            .and_then(|a| self.page.drop(a))
+            .map(|d| d.rim_point(spot, self.page.size()))
+            .unwrap_or(spot);
+        Some(bead_travel(from, spot, (now - start) as f64))
     }
 
     /// Whether `id` is still shrinking into its bead (so the bead itself
@@ -164,7 +172,7 @@ impl MeniscusState {
         self.motions.retain(|_, m| !m.finished(now));
         self.ghosts.retain(|g| !g.motion.finished(now));
         self.appearing
-            .retain(|_, start| (now as f64) < *start as f64 + BEAD_POP);
+            .retain(|_, start| (now as f64) < *start as f64 + BEAD_TRAVEL);
         if self.is_animating() {
             self.needs_redraw = true;
         }

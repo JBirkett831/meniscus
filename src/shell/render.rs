@@ -191,12 +191,10 @@ impl MeniscusState {
         // Then beads.
         if let Some(shaders) = &shaders {
             for id in self.page.beads() {
-                let size = self.bead_size(id);
-                if self.going_away(id) || size <= 0.0 {
-                    continue; // still shrinking into it, or not here yet
-                }
-                if let Some(at) = self.page.bead_position(id) {
-                    elements.push(MeniscusElement::Shader(shaders.bead(at, size, scale)));
+                // Not while shrinking into it or waiting to appear; on its
+                // way out of its drop while appearing.
+                if let Some(at) = self.bead_shown_at(id) {
+                    elements.push(MeniscusElement::Shader(shaders.bead(at, 1.0, scale)));
                 }
             }
         }
@@ -295,9 +293,25 @@ impl MeniscusState {
             let paths = self.page.wire_paths();
             self.wire_cache
                 .retain(|k, _| paths.iter().any(|p| (p.a, p.b) == *k));
-            for path in paths {
-                // A bead that hasn't appeared yet has no wire yet either.
-                if self.bead_size(path.a) <= 0.0 || self.bead_size(path.b) <= 0.0 {
+            for mut path in paths {
+                // A bead that hasn't appeared yet has no wire yet either; one
+                // on its way out pulls its wire along behind it.
+                let mut hidden = false;
+                for (end, other) in [(path.a, path.b), (path.b, path.a)] {
+                    if !self.page.is_away(end) {
+                        continue;
+                    }
+                    match self.bead_shown_at(end) {
+                        None => hidden = true,
+                        Some(at) if Some(at) != self.page.bead_position(end) => {
+                            if let Some(d) = self.page.drop(other) {
+                                path.curve = crate::model::Curve::hanging(d.centre, at);
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if hidden {
                     continue;
                 }
                 let key = (path.curve, scale.to_bits());

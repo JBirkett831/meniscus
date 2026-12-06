@@ -92,13 +92,14 @@ pub const PUT_AWAY: f64 = 320.0;
 pub const PUT_AWAY_FADE: f64 = 140.0;
 pub const RESTORE: f64 = 340.0;
 pub const RESTORE_FOCUS: f64 = 140.0;
-/// A bead appearing (after the drop it hangs from has come back) pops in.
-pub const BEAD_POP: f64 = 220.0;
+/// A bead appearing (after the drop it hangs from has come back) travels
+/// out of that drop along its wire, taking this long.
+pub const BEAD_TRAVEL: f64 = 300.0;
 
-/// A popping bead's size, as a share of a bead, `ms` after it starts
-/// appearing: 0 → a little over 1 → 1.
-pub fn bead_pop(ms: f64) -> f64 {
-    overshoot(phase(ms, 0.0, BEAD_POP)).max(0.0)
+/// Where an appearing bead is, `ms` after it leaves the drop it hangs from:
+/// along the hanging curve from that drop's rim (`from`) to its spot (`to`).
+pub fn bead_travel(from: Point, to: Point, ms: f64) -> Point {
+    Curve::hanging(from, to).at(ease_in_out(phase(ms, 0.0, BEAD_TRAVEL)))
 }
 
 /// A Fall that gets its wire this soon after starting becomes a Travel.
@@ -482,9 +483,17 @@ mod tests {
     }
 
     #[test]
-    fn a_bead_pops_in() {
-        assert_eq!(bead_pop(0.0), 0.0);
-        assert_eq!(bead_pop(BEAD_POP), 1.0);
-        assert!((0..=22).map(|i| bead_pop(i as f64 * 10.0)).any(|s| s > 1.0));
+    fn an_appearing_bead_travels_out_along_its_wire() {
+        let (from, to) = (Point::new(100.0, 100.0), Point::new(400.0, 160.0));
+        assert_eq!(bead_travel(from, to, 0.0), from);
+        assert_eq!(bead_travel(from, to, BEAD_TRAVEL), to);
+        let wire = Curve::hanging(from, to);
+        let mut last = from.x;
+        for i in 0..=30 {
+            let p = bead_travel(from, to, i as f64 * 10.0);
+            assert!(wire.distance(p) < 0.5, "on the wire");
+            assert!(p.x >= last, "moves one way");
+            last = p.x;
+        }
     }
 }
