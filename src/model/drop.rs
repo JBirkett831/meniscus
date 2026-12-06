@@ -172,6 +172,20 @@ impl Drop {
         }
     }
 
+    /// Where a line from the centre toward `toward` crosses the outline.
+    pub fn rim_point(&self, toward: Point, page: Size) -> Point {
+        let (dx, dy) = (toward.x - self.centre.x, toward.y - self.centre.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len == 0.0 {
+            return self.centre;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let r = 1.0
+            / superellipse(ux, uy, self.outline_half(page), self.exponent(page))
+                .powf(1.0 / self.exponent(page));
+        Point::new(self.centre.x + ux * r, self.centre.y + uy * r)
+    }
+
     /// The outline's bounding box: (top-left corner, size).
     pub fn bounds(&self, page: Size) -> (Point, Size) {
         let half = self.outline_half(page);

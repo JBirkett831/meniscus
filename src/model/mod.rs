@@ -5,9 +5,11 @@
 pub mod bindings;
 pub mod drop;
 pub mod shape;
+pub mod signal;
 
 pub use drop::{Drop, Region};
 pub use shape::{Point, Size};
+pub use signal::{Curve, Signal, Wire, WireKind};
 
 /// Identifies a window. The shell hands these out; the model treats them as opaque.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -23,6 +25,15 @@ pub const NEW_DROP_MAX: f64 = 0.6;
 pub const NEW_APP_WIDTH: f64 = 0.5;
 /// ...in these proportions (width / height).
 pub const NEW_APP_ASPECT: f64 = 1.6;
+/// A bead is this wide (logical px).
+pub const BEAD_SIZE: f64 = 14.0;
+/// A point this close to a bead's centre is on it.
+pub const BEAD_HIT: f64 = 10.0;
+/// Unwired beads sit in a row this far apart, this far from the corner.
+pub const BEAD_SPACING: f64 = 24.0;
+pub const BEAD_MARGIN: f64 = 24.0;
+/// A wired bead sits at least this far out from its partner's rim.
+pub const BEAD_MIN_OUT: f64 = 40.0;
 /// One scroll notch changes a drop's size by this factor.
 pub const NOTCH_FACTOR: f64 = 1.08;
 
@@ -40,7 +51,19 @@ pub struct Page {
     size: Size,
     /// Bottom first.
     stack: Vec<Entry>,
+    /// Put away as beads, oldest first. Their drops are kept to come back to.
+    away: Vec<Entry>,
     focused: Option<WindowId>,
+    signal: Signal,
+}
+
+/// One wire as drawn: its two windows and the curve between where they are
+/// (a drop's centre, or a bead).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WirePath {
+    pub a: WindowId,
+    pub b: WindowId,
+    pub curve: Curve,
 }
 
 impl Page {
@@ -48,7 +71,9 @@ impl Page {
         Self {
             size,
             stack: Vec::new(),
+            away: Vec::new(),
             focused: None,
+            signal: Signal::default(),
         }
     }
 
@@ -84,7 +109,7 @@ impl Page {
     /// the page (nudged if that spot is taken), at most `NEW_DROP_MAX` of the
     /// page, on top and focused. Adding a known id is ignored.
     pub fn add(&mut self, id: WindowId, app_size: Size) {
-        if self.index(id).is_some() {
+        if self.index(id).is_some() || self.is_away(id) {
             return;
         }
         let w = app_size.w.max(1.0);
@@ -110,11 +135,152 @@ impl Page {
     /// Remove a drop. If it had focus, focus goes to the next one down the
     /// stack, or to nothing. Unknown ids are ignored.
     pub fn remove(&mut self, id: WindowId) {
+        self.signal.forget(id);
+        self.away.retain(|e| e.id != id);
         let Some(i) = self.index(id) else { return };
         self.stack.remove(i);
         if self.focused == Some(id) {
             self.focused = self.stack.last().map(|e| e.id);
         }
+    }
+
+    // ---- Wires ----
+
+    pub fn signal(&self) -> &Signal {
+        &self.signal
+    }
+
+    /// Link two windows on the page (drops or beads). Unknown ids are ignored.
+    pub fn link(&mut self, a: WindowId, b: WindowId, kind: WireKind) -> bool {
+        if !self.knows(a) || !self.knows(b) {
+            return false;
+        }
+        self.signal.link(a, b, kind)
+    }
+
+    pub fn cut(&mut self, a: WindowId, b: WindowId) -> bool {
+        self.signal.cut(a, b)
+    }
+
+    fn knows(&self, id: WindowId) -> bool {
+        self.index(id).is_some() || self.is_away(id)
+    }
+
+    /// Where a window shows on the page: its drop's centre, or its bead.
+    fn anchor(&self, id: WindowId) -> Option<Point> {
+        self.drop(id)
+            .map(|d| d.centre)
+            .or_else(|| self.bead_position(id))
+    }
+
+    /// The wires to draw. A wire between two beads isn't drawn.
+    pub fn wire_paths(&self) -> Vec<WirePath> {
+        self.signal
+            .wires()
+            .iter()
+            .filter(|w| !(self.is_away(w.a) && self.is_away(w.b)))
+            .filter_map(|w| {
+                Some(WirePath {
+                    a: w.a,
+                    b: w.b,
+                    curve: Curve::hanging(self.anchor(w.a)?, self.anchor(w.b)?),
+                })
+            })
+            .collect()
+    }
+
+    /// The wire under a point (within `WIRE_HIT`), topmost drawn last.
+    pub fn wire_at(&self, p: Point) -> Option<(WindowId, WindowId)> {
+        self.wire_paths()
+            .into_iter()
+            .rev()
+            .find(|w| w.curve.distance(p) <= signal::WIRE_HIT)
+            .map(|w| (w.a, w.b))
+    }
+
+    // ---- Beads ----
+
+    /// Put a drop away as a bead. Focus goes to the next drop down.
+    pub fn put_away(&mut self, id: WindowId) -> bool {
+        let Some(i) = self.index(id) else {
+            return false;
+        };
+        let e = self.stack.remove(i);
+        self.away.push(e);
+        if self.focused == Some(id) {
+            self.focused = self.stack.last().map(|e| e.id);
+        }
+        true
+    }
+
+    /// Bring a bead back as the drop it was, on top and focused.
+    pub fn restore(&mut self, id: WindowId) -> bool {
+        let Some(i) = self.away.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        let mut e = self.away.remove(i);
+        e.drop.centre = self.clamp(e.drop);
+        self.stack.push(e);
+        self.focused = Some(id);
+        true
+    }
+
+    pub fn is_away(&self, id: WindowId) -> bool {
+        self.away.iter().any(|e| e.id == id)
+    }
+
+    /// Beads, oldest first.
+    pub fn beads(&self) -> Vec<WindowId> {
+        self.away.iter().map(|e| e.id).collect()
+    }
+
+    /// Where a bead sits. On its oldest wire to a visible drop: out from that
+    /// drop's rim toward where the bead's own drop was, a third of the way
+    /// (at least `BEAD_MIN_OUT`). Otherwise in a row in the bottom-right
+    /// corner, in the order they were put away.
+    pub fn bead_position(&self, id: WindowId) -> Option<Point> {
+        let e = self.away.iter().find(|e| e.id == id)?;
+        let partner = self.signal.partners(id).find_map(|p| self.drop(p));
+        if let Some(partner) = partner {
+            let toward = if e.drop.centre == partner.centre {
+                Point::new(partner.centre.x, partner.centre.y + 1.0)
+            } else {
+                e.drop.centre
+            };
+            let rim = partner.rim_point(toward, self.size);
+            let (dx, dy) = (toward.x - rim.x, toward.y - rim.y);
+            let gap = (dx * dx + dy * dy).sqrt();
+            let (ux, uy) = if gap == 0.0 {
+                let (cx, cy) = (rim.x - partner.centre.x, rim.y - partner.centre.y);
+                let l = (cx * cx + cy * cy).sqrt().max(1e-9);
+                (cx / l, cy / l)
+            } else {
+                (dx / gap, dy / gap)
+            };
+            let out = (gap / 3.0).max(BEAD_MIN_OUT);
+            let r = BEAD_SIZE / 2.0;
+            return Some(Point::new(
+                (rim.x + ux * out).clamp(r, (self.size.w - r).max(r)),
+                (rim.y + uy * out).clamp(r, (self.size.h - r).max(r)),
+            ));
+        }
+        let slot = self
+            .away
+            .iter()
+            .filter(|b| !self.signal.partners(b.id).any(|p| self.index(p).is_some()))
+            .position(|b| b.id == id)?;
+        Some(Point::new(
+            self.size.w - BEAD_MARGIN - slot as f64 * BEAD_SPACING,
+            self.size.h - BEAD_MARGIN,
+        ))
+    }
+
+    /// The bead under a point.
+    pub fn bead_at(&self, p: Point) -> Option<WindowId> {
+        self.away.iter().rev().map(|e| e.id).find(|&id| {
+            self.bead_position(id)
+                .is_some_and(|b| ((b.x - p.x).powi(2) + (b.y - p.y).powi(2)).sqrt() <= BEAD_HIT)
+        })
     }
 
     pub fn drop(&self, id: WindowId) -> Option<Drop> {
@@ -452,6 +618,125 @@ mod tests {
         // A short, wide page limits the height instead.
         let wide = Page::new(Size::new(3000.0, 600.0)).new_app_size();
         assert!(wide.h <= 600.0 * NEW_DROP_MAX);
+    }
+
+    // ---- Milestone 3: wires and beads ----
+
+    fn three() -> Page {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.add(WindowId(2), WIN);
+        page.add(WindowId(3), WIN);
+        page.move_by(WindowId(2), 400.0, 0.0);
+        page.move_by(WindowId(3), 0.0, 300.0);
+        page
+    }
+
+    #[test]
+    fn wires_only_join_windows_on_the_page() {
+        let mut page = three();
+        assert!(page.link(WindowId(1), WindowId(2), WireKind::Opened));
+        assert!(!page.link(WindowId(1), WindowId(9), WireKind::Manual));
+        assert_eq!(page.wire_paths().len(), 1);
+    }
+
+    #[test]
+    fn closing_a_window_takes_its_wires_and_bead_with_it() {
+        let mut page = three();
+        page.link(WindowId(1), WindowId(2), WireKind::Opened);
+        page.link(WindowId(2), WindowId(3), WireKind::Manual);
+        page.put_away(WindowId(2));
+        page.remove(WindowId(2));
+        assert!(page.signal().wires().is_empty());
+        assert!(page.beads().is_empty());
+        assert!(!page.restore(WindowId(2)));
+    }
+
+    #[test]
+    fn put_away_and_restore() {
+        let mut page = three();
+        let before = page.drop(WindowId(3)).unwrap();
+        assert_eq!(page.focused(), Some(WindowId(3)));
+        assert!(page.put_away(WindowId(3)));
+        assert_eq!(
+            page.drop(WindowId(3)),
+            None,
+            "a bead has no drop on the page"
+        );
+        assert!(page.is_away(WindowId(3)));
+        assert_eq!(
+            page.focused(),
+            Some(WindowId(2)),
+            "focus moves down the stack"
+        );
+        assert!(!page.windows_bottom_to_top().contains(&WindowId(3)));
+        page.focus(WindowId(1));
+        assert!(page.restore(WindowId(3)));
+        assert_eq!(page.drop(WindowId(3)), Some(before), "same place and size");
+        assert_eq!(page.focused(), Some(WindowId(3)));
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        assert!(!page.put_away(WindowId(9)));
+    }
+
+    #[test]
+    fn an_unwired_bead_goes_to_the_bottom_right_corner() {
+        let mut page = three();
+        page.put_away(WindowId(1));
+        page.put_away(WindowId(3));
+        let first = page.bead_position(WindowId(1)).unwrap();
+        let second = page.bead_position(WindowId(3)).unwrap();
+        assert_eq!(
+            first,
+            Point::new(PAGE.w - BEAD_MARGIN, PAGE.h - BEAD_MARGIN)
+        );
+        assert_eq!(
+            second,
+            Point::new(PAGE.w - BEAD_MARGIN - BEAD_SPACING, PAGE.h - BEAD_MARGIN)
+        );
+        assert_eq!(page.bead_at(second), Some(WindowId(3)));
+        assert_eq!(page.bead_at(Point::new(10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn a_wired_bead_sits_on_its_wire_outside_its_partner() {
+        let mut page = three();
+        page.link(WindowId(1), WindowId(2), WireKind::Opened);
+        page.put_away(WindowId(2));
+        let bead = page.bead_position(WindowId(2)).unwrap();
+        let partner = page.drop(WindowId(1)).unwrap();
+        assert_eq!(
+            partner.region(bead, PAGE),
+            Region::Outside,
+            "outside the drop"
+        );
+        // Out toward where drop 2 was (to the right of drop 1).
+        assert!(bead.x > partner.centre.x);
+        // The drawn wire ends at the bead.
+        let paths = page.wire_paths();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].curve.to, bead);
+        // Its slot in the corner row is not taken.
+        page.put_away(WindowId(3));
+        assert_eq!(
+            page.bead_position(WindowId(3)),
+            Some(Point::new(PAGE.w - BEAD_MARGIN, PAGE.h - BEAD_MARGIN))
+        );
+        // A wire between two beads isn't drawn.
+        page.link(WindowId(2), WindowId(3), WireKind::Manual);
+        assert_eq!(page.wire_paths().len(), 1);
+    }
+
+    #[test]
+    fn a_wire_can_be_found_by_pointing_at_it() {
+        let mut page = three();
+        page.link(WindowId(1), WindowId(2), WireKind::Manual);
+        let path = page.wire_paths()[0];
+        assert_eq!(
+            page.wire_at(path.curve.at(0.5)),
+            Some((WindowId(1), WindowId(2)))
+        );
+        let off = path.curve.at(0.5);
+        assert_eq!(page.wire_at(Point::new(off.x, off.y - 20.0)), None);
     }
 
     /// Review focus 5: the model must stay free of Smithay.
