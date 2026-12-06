@@ -85,6 +85,7 @@ impl MeniscusState {
     /// A key was pressed or released. Shortcuts are handled here; every other
     /// key goes to the focused app.
     pub fn key(&mut self, keycode: Keycode, pressed: bool, time: u32) {
+        self.user_active();
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
@@ -111,6 +112,10 @@ impl MeniscusState {
                     shift: m.shift,
                     logo: m.logo,
                 };
+                // Locked: every key is the lock screen's, no shortcut works.
+                if me.is_locked() {
+                    return FilterResult::Forward;
+                }
                 let sym = keysym.modified_sym();
                 let action = bindings.action(mods, sym.raw());
                 // While the ring is open every key is the ring's; only
@@ -172,8 +177,15 @@ impl MeniscusState {
         }
     }
 
+    /// Drop any move or wire being made (the screen just locked).
+    pub(crate) fn cancel_gestures(&mut self) {
+        self.input.drag = None;
+        self.input.wiring = None;
+    }
+
     /// The pointer moved to `pos` on the page.
     pub fn pointer_motion(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.user_active();
         let page = self.page.size();
         let pos: Point<f64, Logical> = (pos.x.clamp(0.0, page.w), pos.y.clamp(0.0, page.h)).into();
         let delta = pos - self.input.pointer;
@@ -222,9 +234,32 @@ impl MeniscusState {
 
     /// A pointer button was pressed or released.
     pub fn pointer_button(&mut self, button: u32, pressed: bool, time: u32) {
+        self.user_active();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        // Locked: buttons go straight to the lock screen (if under the pointer).
+        if self.is_locked() {
+            self.input.drag = None;
+            self.input.wiring = None;
+            let serial = SERIAL_COUNTER.next_serial();
+            let state = if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            };
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button,
+                    state,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            return;
+        }
         if pressed {
             self.input.buttons.insert(button);
         } else {
@@ -394,9 +429,15 @@ impl MeniscusState {
     /// Scrolling: over the water ring (or anywhere with Mod held, or over a
     /// drop too small to use) it resizes the drop; otherwise it goes to the app.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
+        self.user_active();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.is_locked() {
+            pointer.axis(self, frame);
+            pointer.frame(self);
+            return;
+        }
         // While the ring is open, scrolling turns it; nothing reaches apps.
         if self.launcher.is_some() {
             self.ring_scroll(scroll_notches(&frame));

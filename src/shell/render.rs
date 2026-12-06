@@ -176,6 +176,33 @@ impl MeniscusState {
         let page = self.page.size();
         let now = self.motion_now();
         let mut elements = Vec::new();
+        // Locked: the lock screen over black, and nothing else at all.
+        if self.is_locked() {
+            if let Some(lock) = self.lock_surface() {
+                let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                    render_elements_from_surface_tree(
+                        renderer,
+                        lock.wl_surface(),
+                        (0, 0),
+                        Scale::from(scale),
+                        1.0,
+                        Kind::Unspecified,
+                    );
+                elements.extend(surfaces.into_iter().map(MeniscusElement::Popup));
+            }
+            let size = smithay::utils::Size::<f64, smithay::utils::Logical>::from((page.w, page.h))
+                .to_physical_precise_round(scale);
+            elements.push(MeniscusElement::Solid(
+                smithay::backend::renderer::element::solid::SolidColorRenderElement::new(
+                    self.lock_black.clone(),
+                    smithay::utils::Rectangle::from_size(size),
+                    0usize,
+                    [0.0, 0.0, 0.0, 1.0],
+                    Kind::Unspecified,
+                ),
+            ));
+            return elements;
+        }
         // The ring is above everything: open, or resting small in its corner.
         if let Some(shaders) = &shaders {
             match self.launcher.clone() {
@@ -385,6 +412,20 @@ impl MeniscusState {
         self.update_surface_outputs();
         let time = self.start.elapsed();
         let output = self.output.clone();
+        // Locked: only the lock screen draws.
+        if self.is_locked() {
+            if let Some(lock) = self.lock_surface() {
+                smithay::desktop::utils::send_frames_surface_tree(
+                    lock.wl_surface(),
+                    &output,
+                    time,
+                    Some(Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
+            self.needs_redraw = false;
+            return;
+        }
         // Only drops on the page get frame callbacks: beads aren't in the
         // stack, so a put-away app stops drawing until it comes back.
         for (_, window) in self.windows_bottom_to_top() {

@@ -29,6 +29,20 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
+use wayland_protocols::ext::{
+    idle_notify::v1::client::{
+        ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        ext_idle_notifier_v1::ExtIdleNotifierV1,
+    },
+    session_lock::v1::client::{
+        ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+        ext_session_lock_v1::{self, ExtSessionLockV1},
+    },
+};
+use wayland_protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
 use wayland_protocols::xdg::{
     activation::v1::client::{
         xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -73,6 +87,14 @@ pub struct State {
     pub last_states: HashMap<ObjectId, Vec<u32>>,
     /// The size in each layer surface's latest configure.
     pub layer_sizes: HashMap<ObjectId, (u32, u32)>,
+    /// Whether a session lock was confirmed, or refused.
+    pub locked: bool,
+    pub lock_finished: bool,
+    /// Lock surface sizes from their configures.
+    pub lock_sizes: Vec<(u32, u32)>,
+    /// Idle notifications: (idled, resumed) counts.
+    pub idled: usize,
+    pub resumed: usize,
     /// Key events the client got.
     pub keys: usize,
     /// Frame callbacks that have fired.
@@ -194,6 +216,50 @@ impl Client {
         );
         self.attach_buffer(&surface, w as i32, h as i32);
         surface
+    }
+
+    /// Lock the session, as swaylock does: returns the lock and its surface
+    /// (shown, filling the output).
+    pub fn lock_session(&mut self) -> (ExtSessionLockV1, WlSurface) {
+        let manager: ExtSessionLockManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("ext_session_lock_manager_v1");
+        let output: WlOutput = self.globals.bind(&self.qh, 1..=4, ()).expect("wl_output");
+        let lock = manager.lock(&self.qh, ());
+        self.roundtrip();
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let _lock_surface = lock.get_lock_surface(&surface, &output, &self.qh, ());
+        self.roundtrip();
+        let (w, h) = *self
+            .state
+            .lock_sizes
+            .last()
+            .expect("no lock surface configure");
+        self.attach_buffer(&surface, w as i32, h as i32);
+        (lock, surface)
+    }
+
+    /// Ask to hear when the seat has been idle for `ms`.
+    pub fn idle_notification(&mut self, seat: &WlSeat, ms: u32) -> ExtIdleNotificationV1 {
+        let notifier: ExtIdleNotifierV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("ext_idle_notifier_v1");
+        let n = notifier.get_idle_notification(ms, seat, &self.qh, ());
+        self.roundtrip();
+        n
+    }
+
+    /// Keep the screen awake while `surface` shows (a video playing).
+    pub fn inhibit_idle(&mut self, surface: &WlSurface) -> ZwpIdleInhibitorV1 {
+        let manager: ZwpIdleInhibitManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("zwp_idle_inhibit_manager_v1");
+        let i = manager.create_inhibitor(surface, &self.qh, ());
+        self.roundtrip();
+        i
     }
 
     pub fn bind_seat(&mut self) -> WlSeat {
@@ -561,6 +627,66 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for State {
         {
             layer.ack_configure(serial);
             state.layer_sizes.insert(layer.id(), (width, height));
+        }
+    }
+}
+
+delegate_noop!(State: ignore ExtSessionLockManagerV1);
+delegate_noop!(State: ignore ExtIdleNotifierV1);
+delegate_noop!(State: ignore ZwpIdleInhibitManagerV1);
+delegate_noop!(State: ignore ZwpIdleInhibitorV1);
+
+impl Dispatch<ExtSessionLockV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_session_lock_v1::Event::Locked => state.locked = true,
+            ext_session_lock_v1::Event::Finished => state.lock_finished = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        surface: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.lock_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<ExtIdleNotificationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ExtIdleNotificationV1,
+        event: ext_idle_notification_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.idled += 1,
+            ext_idle_notification_v1::Event::Resumed => state.resumed += 1,
+            _ => {}
         }
     }
 }

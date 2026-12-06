@@ -46,6 +46,8 @@ smithay::backend::renderer::element::render_elements! {
     Scaled=RescaleRenderElement<ClippedSurface>,
     /// The same, also shifted (an app sliding with its drop into a bead).
     Moved=smithay::backend::renderer::element::utils::RelocateRenderElement<RescaleRenderElement<ClippedSurface>>,
+    /// A flat colour (the black behind a lock screen).
+    Solid=smithay::backend::renderer::element::solid::SolidColorRenderElement,
     /// Text (the half-ring's names).
     Text=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Shader=PixelShaderElement,

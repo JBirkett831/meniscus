@@ -6,6 +6,7 @@ mod handlers;
 pub mod input;
 pub mod launcher;
 pub mod layers;
+pub mod lock;
 pub mod memory;
 pub mod motion;
 pub mod render;
@@ -112,6 +113,13 @@ pub struct MeniscusState {
     /// Activations waiting for their target window to appear.
     pub(crate) pending_links: Vec<signal::PendingLink>,
     pub layer_shell_state: smithay::wayland::shell::wlr_layer::WlrLayerShellState,
+    pub lock_state: smithay::wayland::session_lock::SessionLockManagerState,
+    pub lock: lock::Lock,
+    pub idle_notifier_state: smithay::wayland::idle_notify::IdleNotifierState<Self>,
+    pub idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
+    pub(crate) inhibitors: lock::Inhibitors,
+    /// The black behind the lock screen (one id, so it isn't redrawn needlessly).
+    pub(crate) lock_black: smithay::backend::renderer::element::Id,
     /// A layer surface (say a notification) that took the keyboard when clicked.
     pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
@@ -228,6 +236,20 @@ impl MeniscusState {
                 &dh,
             ),
             layer_focus: None,
+            lock_state: smithay::wayland::session_lock::SessionLockManagerState::new::<Self, _>(
+                &dh,
+                |_| true,
+            ),
+            lock: lock::Lock::default(),
+            idle_notifier_state: smithay::wayland::idle_notify::IdleNotifierState::new(
+                &dh,
+                event_loop.handle(),
+            ),
+            idle_inhibit_state: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Self>(
+                &dh,
+            ),
+            inhibitors: lock::Inhibitors::new(),
+            lock_black: smithay::backend::renderer::element::Id::new(),
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
             spawned: Vec::new(),
@@ -368,6 +390,9 @@ impl MeniscusState {
     /// What is under a point: the topmost drop, which part of it, and (when
     /// the app should get the input) the app surface and its position.
     pub fn hit(&self, pos: SPoint<f64, Logical>) -> Option<Hit> {
+        if self.is_locked() {
+            return None;
+        }
         let p = from_spoint(pos);
         // Notifications and other layers above the drops come first.
         if self.layer_surface_under(pos, &layers::ABOVE).is_some() {
@@ -439,6 +464,12 @@ impl MeniscusState {
         &self,
         pos: SPoint<f64, Logical>,
     ) -> Option<(WlSurface, SPoint<f64, Logical>)> {
+        // Locked: only the lock screen (filling the page) is there.
+        if self.is_locked() {
+            return self
+                .lock_surface()
+                .map(|l| (l.wl_surface().clone(), (0.0, 0.0).into()));
+        }
         if self.launcher.is_none()
             && let Some((s, loc, _)) = self.layer_surface_under(pos, &layers::ABOVE)
         {
@@ -544,17 +575,22 @@ impl MeniscusState {
                 toplevel.send_pending_configure();
             }
         }
-        // A layer surface that took the keyboard keeps it until a drop is
-        // chosen again.
-        let surface = self
-            .layer_focus
-            .clone()
-            .filter(smithay::reexports::wayland_server::Resource::is_alive)
-            .or_else(|| {
-                focused
-                    .and_then(|id| self.window(id))
-                    .and_then(|w| w.wl_surface().map(|s| s.into_owned()))
-            });
+        // Locked: only the lock screen gets keys. Otherwise a layer surface
+        // that took the keyboard keeps it until a drop is chosen again.
+        let locked = self.is_locked();
+        let lock_surface = self.lock_surface().map(|l| l.wl_surface().clone());
+        let surface = if locked {
+            lock_surface
+        } else {
+            self.layer_focus
+                .clone()
+                .filter(smithay::reexports::wayland_server::Resource::is_alive)
+                .or_else(|| {
+                    focused
+                        .and_then(|id| self.window(id))
+                        .and_then(|w| w.wl_surface().map(|s| s.into_owned()))
+                })
+        };
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus() != surface
         {

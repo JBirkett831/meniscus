@@ -47,6 +47,7 @@ pub struct Snapshot {
     /// Beads waiting to appear or popping in, with when they start (ms).
     pub appearing: Vec<(WindowId, u64)>,
     pub animating: bool,
+    pub locked: bool,
 }
 
 enum Command {
@@ -256,6 +257,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                     a
                 },
                 animating: state.is_animating(),
+                locked: state.is_locked(),
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),

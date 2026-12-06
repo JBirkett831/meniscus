@@ -84,3 +84,128 @@ fn exclusive_zones_dont_shrink_the_page() {
     let _bar = client.layer_surface(SIZE.0 as u32, 40, Layer::Top, 40);
     assert_eq!(meniscus.snapshot().page.size(), before);
 }
+
+// ---- The lock screen ----
+
+const KEY_LEFTALT: u32 = 56 + 8;
+const KEY_Q: u32 = 16 + 8;
+const KEY_M: u32 = 50 + 8;
+const KEY_A: u32 = 30 + 8;
+
+fn tap(meniscus: &Headless, key: u32) {
+    meniscus.key(key, true);
+    meniscus.key(key, false);
+}
+
+#[test]
+fn while_locked_only_the_lock_screen_gets_anything() {
+    let meniscus = Headless::start();
+    let mut app = Client::connect(&meniscus);
+    let _seat = app.bind_seat();
+    let window = app.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    app.roundtrip();
+    assert_eq!(app.state.keyboard_focus, Some(window.surface.id()));
+
+    let mut locker = Client::connect(&meniscus);
+    let _lseat = locker.bind_seat();
+    let (lock, lock_surface) = locker.lock_session();
+    assert!(locker.state.locked, "the lock was confirmed");
+    assert_eq!(
+        locker.state.lock_sizes.last(),
+        Some(&(SIZE.0 as u32, SIZE.1 as u32))
+    );
+    assert!(meniscus.snapshot().locked);
+
+    // The app loses the keyboard and gets no keys, clicks or shortcuts.
+    let d = meniscus.snapshot().page.drop(A).unwrap();
+    app.state.keys = 0;
+    app.state.buttons.clear();
+    meniscus.pointer_motion(d.centre.x, d.centre.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_button(BTN_LEFT, false);
+    tap(&meniscus, KEY_A);
+    meniscus.key(KEY_LEFTALT, true);
+    tap(&meniscus, KEY_Q);
+    tap(&meniscus, KEY_M);
+    meniscus.key(KEY_LEFTALT, false);
+    app.roundtrip();
+    assert_ne!(app.state.keyboard_focus, Some(window.surface.id()));
+    assert_eq!(app.state.keys, 0);
+    assert!(app.state.buttons.is_empty());
+    assert!(
+        !app.state.closed.contains(&window.toplevel.id()),
+        "Alt+Q is off"
+    );
+    assert!(!meniscus.snapshot().page.is_away(A), "Alt+M is off");
+    // ...the lock screen gets them all.
+    locker.roundtrip();
+    assert_eq!(locker.state.keyboard_focus, Some(lock_surface.id()));
+    assert!(locker.state.keys >= 2, "keys: {}", locker.state.keys);
+    assert_eq!(locker.state.buttons.len(), 2);
+
+    // Unlocking gives everything back.
+    lock.unlock_and_destroy();
+    locker.roundtrip();
+    let snap = eventually(&meniscus, |s| !s.locked);
+    assert_eq!(snap.page.drop(A), Some(d));
+    app.roundtrip();
+    assert_eq!(app.state.keyboard_focus, Some(window.surface.id()));
+}
+
+#[test]
+fn a_lock_screen_that_dies_leaves_the_screen_locked() {
+    let meniscus = Headless::start();
+    let mut app = Client::connect(&meniscus);
+    let _seat = app.bind_seat();
+    let window = app.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    {
+        let mut locker = Client::connect(&meniscus);
+        let _ = locker.lock_session();
+        assert!(meniscus.snapshot().locked);
+        // The lock client goes away without unlocking (it crashed).
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let snap = meniscus.snapshot();
+    assert!(snap.locked, "still locked");
+    app.state.keys = 0;
+    tap(&meniscus, KEY_A);
+    app.roundtrip();
+    assert_eq!(app.state.keys, 0);
+    assert_ne!(app.state.keyboard_focus, Some(window.surface.id()));
+}
+
+// ---- Idle ----
+
+#[test]
+fn idle_is_noticed_and_input_ends_it() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let seat = client.bind_seat();
+    let _n = client.idle_notification(&seat, 100);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    client.roundtrip();
+    assert_eq!(client.state.idled, 1);
+    meniscus.pointer_motion(10.0, 10.0);
+    client.roundtrip();
+    assert_eq!(client.state.resumed, 1);
+}
+
+#[test]
+fn a_video_playing_keeps_the_screen_awake() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let seat = client.bind_seat();
+    let video = client.mapped_toplevel();
+    let inhibitor = client.inhibit_idle(&video.surface);
+    let _n = client.idle_notification(&seat, 100);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    client.roundtrip();
+    assert_eq!(client.state.idled, 0, "inhibited");
+    inhibitor.destroy();
+    client.roundtrip();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    client.roundtrip();
+    assert_eq!(client.state.idled, 1, "idle again once the video stops");
+}
