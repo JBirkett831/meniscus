@@ -80,6 +80,20 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 pub const WIN_W: i32 = 200;
 pub const WIN_H: i32 = 100;
 
+/// The size an app in `drop` (on the headless page, with no size limits of
+/// its own) is asked to lay itself out at: its page size.
+#[allow(dead_code)]
+pub fn layout_size(drop: &meniscus::model::Drop) -> (i32, i32) {
+    let (w, h) = meniscus::backend::none::SIZE;
+    let l = meniscus::model::view::layout_size(
+        drop.aspect(),
+        meniscus::model::Size::new(w as f64, h as f64),
+        meniscus::shell::DEFAULT_MIN_SIZE,
+        meniscus::model::Size::new(0.0, 0.0),
+    );
+    (l.w as i32, l.h as i32)
+}
+
 #[derive(Default)]
 pub struct State {
     pub configured: HashSet<ObjectId>,

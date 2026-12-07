@@ -136,8 +136,9 @@ fn a_falling_drop_already_answers_where_it_will_land() {
         "the click reached the app: {:?}",
         client.state.buttons
     );
-    // And it was asked to be its real size, not its falling shape.
-    let want = (d.content.w.round() as i32, d.content.h.round() as i32);
+    // And it was asked for its page size, from its real shape, not its
+    // falling one.
+    let want = common::layout_size(&d);
     assert_eq!(client.state.configure_sizes.last(), Some(&want));
 }
 

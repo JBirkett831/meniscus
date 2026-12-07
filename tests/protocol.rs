@@ -321,7 +321,7 @@ fn below_content(snap: &meniscus::backend::none::Snapshot, id: WindowId) -> Poin
 }
 
 #[test]
-fn scrolling_on_the_water_resizes_with_one_configure_and_the_app_sees_no_scroll() {
+fn scrolling_on_the_water_resizes_without_asking_the_app_and_the_app_sees_no_scroll() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let _seat = client.bind_seat();
@@ -348,13 +348,9 @@ fn scrolling_on_the_water_resizes_with_one_configure_and_the_app_sees_no_scroll(
         client.state.axis_events, 0,
         "the app must not see the scroll"
     );
+    // The app keeps its layout: it is only drawn bigger.
     let sizes = &client.state.configure_sizes;
-    assert!(
-        !sizes.is_empty() && sizes.len() <= 3,
-        "configures: {sizes:?}"
-    );
-    let last = *sizes.last().unwrap();
-    assert_eq!(last, (content.w.round() as i32, content.h.round() as i32));
+    assert!(sizes.is_empty(), "configures: {sizes:?}");
 }
 
 #[test]
@@ -397,81 +393,73 @@ fn an_app_that_picks_its_own_size_is_followed() {
     meniscus.pointer_motion(water.x, water.y);
     meniscus.scroll(-15.0);
     meniscus.snapshot();
-    client.roundtrip(); // gets and acks the new size...
+    client.roundtrip(); // gets and acks its page size...
     client.attach_buffer(&t.surface, 300, 300); // ...but draws 300 x 300 anyway
-    let snap = eventually(&meniscus, |s| s.page.drop(id).unwrap().content.w == 300.0);
-    assert_eq!(
-        snap.page.drop(id).unwrap().content,
-        meniscus::model::Size::new(300.0, 300.0)
-    );
+    // The drop takes the app's (square) shape, keeping its width.
+    let w = meniscus.snapshot().page.drop(id).unwrap().content.w;
+    let snap = eventually(&meniscus, |s| s.page.drop(id).unwrap().content.h == w);
+    assert_eq!(snap.page.drop(id).unwrap().content.w, w);
 }
 
 #[test]
-fn a_tiny_drop_is_a_mini_view_and_clicks_only_focus() {
+fn a_small_drop_shows_the_whole_app_and_the_pointer_is_scaled_to_match() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let _seat = client.bind_seat();
-    let other = client.mapped_toplevel();
     let t = client.unmapped_toplevel();
     t.toplevel.set_min_size(160, 100);
     client.attach_buffer(&t.surface, WIN_W, WIN_H);
-    let snap = eventually(&meniscus, |s| s.page.windows_bottom_to_top().len() == 2);
-    let ids = snap.page.windows_bottom_to_top();
-    let (lower, upper) = (ids[0], ids[1]);
-    let water = below_content(&snap, upper);
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    let centre = snap.page.drop(id).unwrap().centre;
 
-    // Shrink the top drop far below its app's minimum size (Alt + scroll
-    // over its middle, so the pointer stays on it as it shrinks).
-    let centre = snap.page.drop(upper).unwrap().centre;
-    let _ = water;
+    // Shrink it to half its size, below the app's minimum (Alt + scroll
+    // over its middle): 1.08^9 is about 2.
     meniscus.pointer_motion(centre.x, centre.y);
     meniscus.key(KEY_LEFTALT, true);
-    for _ in 0..30 {
+    for _ in 0..9 {
         meniscus.scroll(15.0);
     }
     meniscus.key(KEY_LEFTALT, false);
-    let snap = meniscus.snapshot();
-    let tiny = snap.page.drop(upper).unwrap();
-    assert!(tiny.content.w < 60.0, "{:?}", tiny.content);
+    let d = meniscus.snapshot().page.drop(id).unwrap();
+    let scale = d.content.w / WIN_W as f64;
+    assert!((scale - 0.5).abs() < 0.01, "{:?}", d.content);
     client.roundtrip();
+    // The app keeps its layout (its page size); it is drawn shrunk.
     assert_eq!(
         client.state.configure_sizes.last(),
-        Some(&(160, 100)),
-        "never below the minimum"
+        Some(&common::layout_size(&d))
     );
 
-    // Move the tiny drop clear of the other one (Alt-drag), focus the other
-    // one (which raises it), then click the middle of the mini view.
-    meniscus.pointer_motion(tiny.centre.x, tiny.centre.y);
-    meniscus.key(KEY_LEFTALT, true);
-    meniscus.pointer_button(BTN_LEFT, true);
-    meniscus.pointer_motion(tiny.centre.x + 500.0, tiny.centre.y);
-    meniscus.pointer_button(BTN_LEFT, false);
-    meniscus.key(KEY_LEFTALT, false);
-    let tiny = meniscus.snapshot().page.drop(upper).unwrap();
-    let other_centre = snap.page.drop(lower).unwrap().centre;
-    let _ = other;
-    meniscus.pointer_motion(other_centre.x, other_centre.y);
-    meniscus.pointer_button(BTN_LEFT, true);
-    meniscus.pointer_button(BTN_LEFT, false);
-    assert_eq!(meniscus.snapshot().page.focused(), Some(lower));
+    // The pointer, as the app sees it, is scaled up by the same amount.
+    let o = d.content_origin();
+    let o = (o.x.round(), o.y.round());
+    client.state.motions.clear();
+    meniscus.pointer_motion(o.0 + 40.0, o.1 + 20.0);
     client.roundtrip();
-    client.state.buttons.clear();
-    meniscus.pointer_motion(tiny.centre.x, tiny.centre.y);
-    meniscus.pointer_button(BTN_LEFT, true);
-    meniscus.pointer_button(BTN_LEFT, false);
-    let snap = meniscus.snapshot();
-    assert_eq!(
-        snap.page.focused(),
-        Some(upper),
-        "the click focuses the mini drop"
+    let (x, y) = *client.state.motions.last().expect("a motion");
+    assert!(
+        (x - 40.0 / scale).abs() < 0.01 && (y - 20.0 / scale).abs() < 0.01,
+        "{x}, {y}"
     );
+    // Clicks reach the app at any size...
+    client.state.buttons.clear();
+    meniscus.pointer_button(BTN_LEFT, true);
+    // ...and a drag out of the drop keeps the same scale.
+    meniscus.pointer_motion(o.0 + 140.0, o.1 + 20.0);
+    meniscus.pointer_button(BTN_LEFT, false);
     client.roundtrip();
     assert!(
-        client.state.buttons.is_empty(),
-        "but the app gets no click: {:?}",
+        client
+            .state
+            .buttons
+            .iter()
+            .any(|(s, _, p)| *p && *s == Some(t.surface.id().clone())),
+        "the click reached the app: {:?}",
         client.state.buttons
     );
+    let (x, _) = *client.state.motions.last().expect("a motion");
+    assert!((x - 140.0 / scale).abs() < 0.01, "{x}");
 }
 
 #[test]
@@ -511,7 +499,7 @@ fn alt_f_spreads_into_a_puddle_then_the_full_screen_and_back() {
 }
 
 #[test]
-fn a_big_app_is_capped_and_asked_to_shrink_not_followed() {
+fn a_big_app_is_capped_and_asked_for_its_page_size_not_followed() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let t = client.unmapped_toplevel();
@@ -532,7 +520,7 @@ fn a_big_app_is_capped_and_asked_to_shrink_not_followed() {
     );
     client.roundtrip();
     let asked = *client.state.configure_sizes.last().expect("a size request");
-    assert_eq!(asked, (content.w.round() as i32, content.h.round() as i32));
+    assert_eq!(asked, common::layout_size(&snap.page.drop(id).unwrap()));
 }
 
 #[test]
@@ -621,7 +609,9 @@ fn an_app_can_go_full_screen_and_come_back() {
     wait_for(&mut client, true);
     assert!(states(&client).contains(&2), "told it is fullscreen");
     assert!(!states(&client).contains(&1), "not maximized");
-    assert_eq!(client.state.configure_sizes.last(), Some(&before));
+    // At its page size, like any app: it is drawn scaled into its drop.
+    let layout = common::layout_size(&meniscus.snapshot().page.drop(id).unwrap());
+    assert_eq!(client.state.configure_sizes.last(), Some(&layout));
     let snap = meniscus.snapshot();
     assert_eq!(drop_size(&snap), before, "the drop keeps its size");
     assert!(!snap.page.is_full(id), "the drop is not grown to the page");

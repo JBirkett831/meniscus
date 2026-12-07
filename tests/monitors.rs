@@ -69,8 +69,12 @@ fn a_new_window_opens_on_the_monitor_under_the_pointer() {
     assert_eq!(snap.desk.monitor_of(A), Some(SECOND));
     let c = snap.desk.drop(A).unwrap().centre;
     assert!(c.x > X2 && c.x < X2 + 1280.0, "{c:?}");
-    // It was offered a size for that monitor (half its width, 16:10).
-    assert_eq!(client.state.configure_sizes.first(), Some(&(640, 400)));
+    // It was offered its page size on that monitor (a 16:10 puddle).
+    let want = meniscus::model::Page::new(meniscus::model::Size::new(1280.0, 720.0)).new_app_size();
+    assert_eq!(
+        client.state.configure_sizes.first(),
+        Some(&(want.w as i32, want.h as i32))
+    );
 }
 
 #[test]

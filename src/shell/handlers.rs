@@ -152,22 +152,28 @@ impl MeniscusState {
         let Some(id) = self.window_id_for_surface(&root) else {
             return;
         };
-        let Some(window_loc) = self.render_location(id) else {
+        let Some((corner, scale)) = self.view(id) else {
             return;
         };
-        let Some(window) = self.window(id) else {
-            return;
-        };
-        // Menus stay on the window's own monitor.
+        // Menus stay on the window's own monitor, as seen from the app's
+        // own space (it is drawn scaled into its drop, menus too).
         let Some((origin, page)) = self.desk.area_of(id) else {
             return;
         };
+        let at = crate::model::view::to_app(origin, corner, scale);
         let mut target = Rectangle::new(
-            (origin.x.round() as i32, origin.y.round() as i32).into(),
-            (page.w as i32, page.h as i32).into(),
+            (
+                (at.x - corner.x).round() as i32,
+                (at.y - corner.y).round() as i32,
+            )
+                .into(),
+            (
+                (page.w / scale).round() as i32,
+                (page.h / scale).round() as i32,
+            )
+                .into(),
         );
         target.loc -= get_popup_toplevel_coords(&kind);
-        target.loc -= window_loc + window.geometry().loc;
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });

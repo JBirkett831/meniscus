@@ -51,7 +51,7 @@ use smithay::{
     },
 };
 
-use crate::model::{Page, Point, Region, Size, WindowId, bindings::Bindings, desk::Desk};
+use crate::model::{Page, Point, Region, Size, WindowId, bindings::Bindings, desk::Desk, view};
 
 /// Checks that the renderer can use a GPU buffer an app offers.
 pub type DmabufImporter = Box<dyn FnMut(&smithay::backend::allocator::dmabuf::Dmabuf) -> bool>;
@@ -476,9 +476,9 @@ impl MeniscusState {
             .map(|(id, _)| *id)
     }
 
-    /// Where a window's own surface is drawn: the drop's content rectangle,
-    /// minus any shadow the app draws around itself. (In a mini view the
-    /// drawing is then scaled down around the content's corner.)
+    /// Where a window's own surface is, in the app's own space: the drop's
+    /// content rectangle, minus any shadow the app draws around itself. It
+    /// is drawn scaled down around the content's corner (see `view`).
     pub fn render_location(&self, id: WindowId) -> Option<SPoint<i32, Logical>> {
         let window = self.window(id)?;
         let origin = self.desk.drop(id)?.content_origin();
@@ -523,20 +523,66 @@ impl MeniscusState {
         )
     }
 
-    /// When the drop is smaller than the app's minimum size, the app stays
-    /// at its minimum and is drawn shrunk to fit: the live mini view. Returns
-    /// how much it is shrunk, or `None` when the app fits its drop.
-    pub fn mini_scale(&self, id: WindowId) -> Option<f64> {
-        let content = self.desk.drop(id)?.content;
-        let min = self.min_size(id);
-        if content.w >= min.w - 0.5 && content.h >= min.h - 0.5 {
-            return None;
+    /// The largest size the app accepts (0 = no limit).
+    pub fn max_size(&self, id: WindowId) -> Size {
+        let max = self
+            .window(id)
+            .and_then(|w| w.toplevel().cloned())
+            .map(|t| {
+                with_states(t.wl_surface(), |states| {
+                    states
+                        .cached_state
+                        .get::<SurfaceCachedState>()
+                        .current()
+                        .max_size
+                })
+            })
+            .unwrap_or_default();
+        Size::new(max.w.max(0) as f64, max.h.max(0) as f64)
+    }
+
+    /// The size the app is asked to lay itself out at, whatever size its
+    /// drop is: its page size (see `model::view`), or the whole page when
+    /// the drop fills it.
+    pub fn layout_size(&self, id: WindowId) -> Option<Size> {
+        let drop = self.desk.drop(id)?;
+        if self.desk.is_full(id) {
+            return Some(Size::new(drop.content.w.round(), drop.content.h.round()));
         }
-        let app = self.app_size(id)?;
-        if app.w < 1.0 || app.h < 1.0 {
-            return None;
+        let page = self.desk.size_of(id)?;
+        Some(view::layout_size(
+            drop.aspect(),
+            page,
+            self.min_size(id),
+            self.max_size(id),
+        ))
+    }
+
+    /// How the app is shown in its drop: the content rectangle's corner
+    /// (whole logical px, where the app's own corner is drawn) and how much
+    /// the app is scaled down to fit.
+    pub fn view(&self, id: WindowId) -> Option<(Point, f64)> {
+        let drop = self.desk.drop(id)?;
+        let o = drop.content_origin();
+        // A drop filling the page shows its app as it is.
+        let scale = match self.app_size(id) {
+            Some(app) if !self.desk.is_full(id) => view::view_scale(drop.content, app),
+            _ => 1.0,
+        };
+        Some((Point::new(o.x.round(), o.y.round()), scale))
+    }
+
+    /// How the window that `surface` (its own surface, a subsurface or a
+    /// menu) belongs to is shown.
+    pub fn view_of_surface(&self, surface: &WlSurface) -> Option<(Point, f64)> {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
         }
-        Some((content.w / app.w).min(content.h / app.h).min(1.0))
+        if let Some(popup) = self.popups.find_popup(&root) {
+            root = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+        }
+        self.view(self.window_id_for_surface(&root)?)
     }
 
     /// What is under a point: the topmost drop, which part of it, and (when
@@ -564,14 +610,16 @@ impl MeniscusState {
             return None;
         }
         for id in self.desk.windows_bottom_to_top().into_iter().rev() {
-            let (Some(window), Some(loc)) = (self.window(id), self.render_location(id)) else {
+            let (Some(window), Some(loc), Some((origin, scale))) =
+                (self.window(id), self.render_location(id), self.view(id))
+            else {
                 continue;
             };
-            let mini = self.mini_scale(id).is_some();
+            // Where the pointer is in the app's own (unscaled) space.
+            let seen = to_spoint(view::to_app(p, origin, scale)) - loc.to_f64();
             // Menus can stick out of the drop, so they come first.
-            if !mini
-                && let Some((surface, surface_loc)) =
-                    window.surface_under(pos - loc.to_f64(), WindowSurfaceType::POPUP)
+            if let Some((surface, surface_loc)) =
+                window.surface_under(seen, WindowSurfaceType::POPUP)
             {
                 return Some(Hit {
                     id,
@@ -597,16 +645,12 @@ impl MeniscusState {
                     });
                 }
                 Region::Content => {
-                    let surface = if mini {
-                        None
-                    } else {
-                        window
-                            .surface_under(
-                                pos - loc.to_f64(),
-                                WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
-                            )
-                            .map(|(s, sl)| (s, (sl + loc).to_f64()))
-                    };
+                    let surface = window
+                        .surface_under(
+                            seen,
+                            WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                        )
+                        .map(|(s, sl)| (s, (sl + loc).to_f64()));
                     return Some(Hit {
                         id,
                         region,
@@ -650,11 +694,13 @@ impl MeniscusState {
         None
     }
 
-    /// Ask each app to match its drop's size (never below its minimum).
-    /// Called once per frame, so a burst of scrolling sends one configure.
+    /// Ask each app to lay itself out at its layout size (see
+    /// `layout_size`): resizing a drop doesn't change it, so apps are only
+    /// asked again when the drop's shape, page or limits change. Called
+    /// once per frame.
     pub fn configure_sizes(&mut self) {
         for (id, window) in &self.windows {
-            let Some(drop) = self.desk.drop(*id) else {
+            let Some(layout) = self.layout_size(*id) else {
                 continue;
             };
             let Some(toplevel) = window.toplevel() else {
@@ -663,13 +709,9 @@ impl MeniscusState {
             if !toplevel.is_initial_configure_sent() {
                 continue;
             }
-            let min = self.min_size(*id);
-            let want = (
-                drop.content.w.max(min.w).round() as i32,
-                drop.content.h.max(min.h).round() as i32,
-            );
+            let want = (layout.w as i32, layout.h as i32);
             // An app that asked for full screen is told "fullscreen" at its
-            // drop's size, so it fills the drop (droplet, puddle or full
+            // layout size, so it fills its drop (droplet, puddle or full
             // page) with nothing but its content. A full page otherwise is
             // told "maximized", so it drops its own corners and shadow.
             let full = self.desk.is_full(*id);
@@ -702,7 +744,8 @@ impl MeniscusState {
 
     /// The app committed a new size. If it is answering our last request (or
     /// we never asked), fine; if it has caught up with our request but chose
-    /// a different size anyway, the drop follows the app.
+    /// a different size anyway, the drop takes the app's shape (see
+    /// `view::follow_app`).
     fn app_committed_size(&mut self, id: WindowId) {
         let (Some(app), Some(window)) = (self.app_size(id), self.window(id)) else {
             return;
@@ -727,10 +770,13 @@ impl MeniscusState {
             content = ?self.desk.drop(id).map(|d| d.content),
             "app committed"
         );
-        if caught_up && requested != Some(app_i) && self.mini_scale(id).is_none() {
-            let content = self.desk.drop(id).map(|d| d.content);
-            if content.map(|c| (c.w.round() as i32, c.h.round() as i32)) != Some(app_i) {
-                self.desk.set_content(id, app);
+        if caught_up
+            && requested != Some(app_i)
+            && let Some(content) = self.desk.drop(id).map(|d| d.content)
+        {
+            let follow = view::follow_app(content, app);
+            if (follow.w - content.w).abs() >= 0.5 || (follow.h - content.h).abs() >= 0.5 {
+                self.desk.set_content(id, follow);
                 self.needs_redraw = true;
             }
         }
@@ -1015,7 +1061,9 @@ pub const DEFAULT_MIN_SIZE: Size = Size::new(160.0, 100.0);
 pub struct Hit {
     pub id: WindowId,
     pub region: Region,
-    /// The app surface that should get input, and where it is on the page.
+    /// The app surface that should get input, and where it is in its
+    /// window's own space (apps are drawn scaled: see `view` and
+    /// `app_location`).
     pub surface: Option<(WlSurface, SPoint<f64, Logical>)>,
 }
 

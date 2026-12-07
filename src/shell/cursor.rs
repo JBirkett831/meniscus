@@ -214,9 +214,18 @@ impl MeniscusState {
         else {
             return to;
         };
+        // The surface as drawn: scaled with its window (see `model::view`).
+        let (origin, scale) = self
+            .view_of_surface(&surface)
+            .unwrap_or((crate::model::Point::new(0.0, 0.0), 1.0));
+        let corner = |x: f64, y: f64| {
+            crate::model::view::to_screen(crate::model::Point::new(x, y), origin, scale)
+        };
+        let a = corner(loc.x, loc.y);
+        let b = corner(loc.x + size.w as f64, loc.y + size.h as f64);
         (
-            to.x.clamp(loc.x, loc.x + size.w as f64 - 1.0),
-            to.y.clamp(loc.y, loc.y + size.h as f64 - 1.0),
+            to.x.clamp(a.x, (b.x - 1.0).max(a.x)),
+            to.y.clamp(a.y, (b.y - 1.0).max(a.y)),
         )
             .into()
     }

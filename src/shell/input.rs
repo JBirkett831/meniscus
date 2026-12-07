@@ -452,6 +452,12 @@ impl MeniscusState {
             // Apps that asked for raw motion (Blender, games) get it.
             if let Some(pointer) = self.seat.get_pointer() {
                 let focus = self.surface_under(self.input.pointer);
+                // In the app's own space, like every pointer position.
+                let scale = focus
+                    .as_ref()
+                    .and_then(|(s, _)| self.view_of_surface(s))
+                    .map_or(1.0, |(_, scale)| scale);
+                let moved = Point::from((moved.x / scale, moved.y / scale));
                 pointer.relative_motion(
                     self,
                     focus,
@@ -512,17 +518,48 @@ impl MeniscusState {
         if let Some((surface, _)) = &under {
             self.activate_constraint(surface);
         }
+        let location = self.app_location(pos, under.as_ref().map(|(s, _)| s));
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(
             self,
             under,
             &MotionEvent {
-                location: pos,
+                location,
                 serial,
                 time,
             },
         );
         pointer.frame(self);
+    }
+
+    /// The pointer at `pos` as the app that gets it sees it: in the space of
+    /// its window, which is drawn scaled into its drop (see `model::view`).
+    /// Every surface of a window (subsurfaces and menus too) shares that
+    /// space, so Smithay's "position minus surface position" is right for
+    /// all of them. While a button is held, Smithay keeps sending motion to
+    /// the surface it was pressed on, so that window's space is used.
+    pub(crate) fn app_location(
+        &self,
+        pos: Point<f64, Logical>,
+        under: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    ) -> Point<f64, Logical> {
+        let held = self
+            .seat
+            .get_pointer()
+            .filter(|p| p.is_grabbed() && !self.input.buttons.is_empty())
+            .and_then(|p| p.current_focus());
+        match held
+            .as_ref()
+            .or(under)
+            .and_then(|s| self.view_of_surface(s))
+        {
+            Some((origin, scale)) => super::to_spoint(crate::model::view::to_app(
+                super::from_spoint(pos),
+                origin,
+                scale,
+            )),
+            None => pos,
+        }
     }
 
     /// A pointer button was pressed or released.
@@ -695,7 +732,7 @@ impl MeniscusState {
                     self.input.focus_only.insert(button);
                     return;
                 }
-                // Other clicks on the water, or on a mini view, only focus the drop.
+                // Other clicks on the water only focus the drop.
                 if hit.surface.is_none() {
                     self.input.focus_only.insert(button);
                     return;

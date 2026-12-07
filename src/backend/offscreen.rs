@@ -563,9 +563,21 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
     let deadline = Instant::now() + Duration::from_secs_f64(args.shot_after.unwrap_or(0.0));
     let mut last_frame = Instant::now();
+    // For looking at a resized drop: MENISCUS_SHOT_NOTCHES=N resizes the
+    // first drop by N scroll notches (negative shrinks) once it appears.
+    let mut notches: Option<f64> = std::env::var("MENISCUS_SHOT_NOTCHES")
+        .ok()
+        .and_then(|v| v.parse().ok());
     loop {
         event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
         state.dispatch(&mut display);
+        if let Some(n) = notches
+            && let Some(id) = state.desk.focused()
+        {
+            state.desk.resize_by_notches(id, n);
+            state.needs_redraw = true;
+            notches = None;
+        }
         let done = Instant::now() >= deadline || !state.running;
         // Pretend to be a 60 Hz screen.
         if (state.needs_redraw && last_frame.elapsed() >= Duration::from_millis(16)) || done {

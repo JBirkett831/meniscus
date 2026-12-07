@@ -39,9 +39,8 @@ pub const PLACE_MIN_SCALE: f64 = 0.3;
 pub const MIN_VISIBLE: f64 = 48.0;
 /// A new drop is at most this share of the page in each direction.
 pub const NEW_DROP_MAX: f64 = 0.6;
-/// A newly opened app is first offered this share of the page's width...
-pub const NEW_APP_WIDTH: f64 = 0.5;
-/// ...in these proportions (width / height).
+/// A newly opened app is first offered its page size in these proportions
+/// (width / height).
 pub const NEW_APP_ASPECT: f64 = 1.6;
 /// A bead is this wide (logical px).
 pub const BEAD_SIZE: f64 = 14.0;
@@ -108,19 +107,13 @@ impl Page {
         self.size
     }
 
-    /// The size to offer an app that has just opened: half the page wide in
-    /// 16:10, never more than NEW_DROP_MAX of the page's height. Apps may
-    /// pick another size; this just stops them from guessing (kitty, for
-    /// one, reuses whatever size it last closed at).
+    /// The size to offer an app that has just opened: its page size (see
+    /// `view::layout_size`) in 16:10. Apps may pick another size; this just
+    /// stops them from guessing (kitty, for one, reuses whatever size it
+    /// last closed at).
     pub fn new_app_size(&self) -> Size {
-        let mut w = self.size.w * NEW_APP_WIDTH;
-        let mut h = w / NEW_APP_ASPECT;
-        let max_h = self.size.h * NEW_DROP_MAX;
-        if h > max_h {
-            h = max_h;
-            w = h * NEW_APP_ASPECT;
-        }
-        Size::new(w.floor(), h.floor())
+        let none = Size::new(0.0, 0.0);
+        view::layout_size(NEW_APP_ASPECT, self.size, none, none)
     }
 
     /// The page changed size (monitor or nested window resized). Drops that
@@ -1033,14 +1026,11 @@ mod tests {
     }
 
     #[test]
-    fn new_apps_are_offered_half_the_page_in_16_by_10() {
-        let page = Page::new(PAGE);
-        let size = page.new_app_size();
-        assert_eq!(size.w, (PAGE.w * NEW_APP_WIDTH).floor());
-        assert!((size.w / size.h - NEW_APP_ASPECT).abs() < 0.02);
-        // A short, wide page limits the height instead.
-        let wide = Page::new(Size::new(3000.0, 600.0)).new_app_size();
-        assert!(wide.h <= 600.0 * NEW_DROP_MAX);
+    fn new_apps_are_offered_their_page_size_in_16_by_10() {
+        let size = Page::new(PAGE).new_app_size();
+        let puddle = Drop::puddle_content(NEW_APP_ASPECT, PAGE);
+        assert!((size.w - puddle.w).abs() <= 0.5);
+        assert!((size.w / size.h - NEW_APP_ASPECT).abs() < 0.01);
     }
 
     // ---- Milestone 3: wires and beads ----

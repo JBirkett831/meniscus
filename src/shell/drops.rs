@@ -45,10 +45,10 @@ smithay::backend::renderer::element::render_elements! {
     Popup=WaylandSurfaceRenderElement<GlesRenderer>,
     /// An app's surface, clipped to its drop.
     Surface=ClippedSurface,
-    /// The same, shrunk into a mini view.
+    /// The same, the whole app scaled into its drop.
     Scaled=RescaleRenderElement<ClippedSurface>,
-    /// The same, also shifted (an app sliding with its drop into a bead).
-    Moved=smithay::backend::renderer::element::utils::RelocateRenderElement<RescaleRenderElement<ClippedSurface>>,
+    /// A menu scaled with its app.
+    ScaledPopup=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// A flat colour (the black behind a lock screen).
     Solid=smithay::backend::renderer::element::solid::SolidColorRenderElement,
     /// Text (the half-ring's names).
@@ -660,9 +660,11 @@ impl ClippedSurface {
 
     /// Let this (the app's main surface) spill into the water ring, where it
     /// shows blurred and see-through: the glass between the app and the rim.
-    pub fn with_glass(mut self) -> Self {
+    /// `view_scale` is how much the app is then scaled into its drop: it
+    /// spills that much further, so the spill still fills the ring.
+    pub fn with_glass(mut self, view_scale: f64) -> Self {
         if self.program.is_some() && self.inner.transform() == Transform::Normal {
-            self.grow = self.clip.ring + GLASS_BLUR;
+            self.grow = (self.clip.ring + GLASS_BLUR) / view_scale.max(0.01);
         }
         self
     }

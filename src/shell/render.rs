@@ -1,6 +1,5 @@
 //! Drawing: the page, then each drop in the model's order. A drop is its
-//! water and shadow, the app inside it (shrunk in a mini view), and the
-//! highlight on top.
+//! water and shadow, the whole app scaled into it, and the highlight on top.
 
 use std::time::Duration;
 
@@ -96,10 +95,29 @@ impl MeniscusState {
         out
     }
 
+    /// Where an app is drawn for a drop that really is `drop` but looks
+    /// like `shown` right now (both on this monitor): the corner of its
+    /// content rectangle (whole logical px) and how much the app is scaled.
+    /// At rest this is exactly `MeniscusState::view`, which input uses.
+    fn app_view(window: &smithay::desktop::Window, drop: Drop, shown: Drop) -> (Point, f64) {
+        let geo = window.geometry().size;
+        let app = Size::new(geo.w as f64, geo.h as f64);
+        // Growing or shrinking with a moving drop, about its centre.
+        let swell =
+            ((shown.content.w / drop.content.w) * (shown.content.h / drop.content.h)).sqrt();
+        let base = crate::model::view::view_scale(drop.content, app);
+        let k = if (swell - 1.0).abs() <= 1e-3 {
+            base
+        } else {
+            base * swell
+        };
+        let o = shown.content_origin();
+        (Point::new(o.x.round(), o.y.round()), k)
+    }
+
     /// An app's own surfaces for a drop that really is `drop` but looks like
-    /// `shown` right now: faded by `alpha`, clipped to `shown`, grown with it
-    /// about the centre and moved with it (or, in a mini view, shrunk into
-    /// it as before).
+    /// `shown` right now: faded by `alpha`, clipped to `shown`, and the
+    /// whole app scaled into it (see `model::view`).
     #[allow(clippy::too_many_arguments)]
     fn app_elements(
         &self,
@@ -109,7 +127,6 @@ impl MeniscusState {
         drop: Drop,
         shown: Drop,
         alpha: f32,
-        mini: Option<f64>,
         page: Size,
         scale: f64,
     ) -> Vec<MeniscusElement> {
@@ -119,10 +136,10 @@ impl MeniscusState {
         if alpha <= 0.0 {
             return Vec::new();
         }
-        let origin = drop.content_origin();
+        let (origin, k) = Self::app_view(window, drop, shown);
         let loc = smithay::utils::Point::<i32, smithay::utils::Logical>::from((
-            origin.x.round() as i32,
-            origin.y.round() as i32,
+            origin.x as i32,
+            origin.y as i32,
         )) - window.geometry().loc;
         let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = render_elements_from_surface_tree(
             renderer,
@@ -139,39 +156,15 @@ impl MeniscusState {
                 Some(shaders) => shaders.clip(e, &shown, page, scale),
                 None => ClippedSurface::new(e, None, &shown, page, scale),
             };
-            if main { c.with_glass() } else { c }
+            if main { c.with_glass(k) } else { c }
         });
-        if let Some(mini) = mini {
-            // Live mini view: the app keeps its minimum size and is drawn
-            // shrunk into the drop, around the content's corner.
-            let o = physical(origin, scale);
-            return clipped
-                .map(|e| MeniscusElement::Scaled(RescaleRenderElement::from_element(e, o, mini)))
-                .collect();
-        }
-        let swell =
-            ((shown.content.w / drop.content.w) * (shown.content.h / drop.content.h)).sqrt();
-        let shift = physical(
-            crate::model::Point::new(
-                shown.centre.x - drop.centre.x,
-                shown.centre.y - drop.centre.y,
-            ),
-            scale,
-        );
-        if shift.x == 0 && shift.y == 0 && (swell - 1.0).abs() <= 1e-3 {
+        if k == 1.0 {
             return clipped.map(MeniscusElement::Surface).collect();
         }
-        let c = physical(drop.centre, scale);
+        // The whole app, scaled about the content's corner.
+        let o = physical(origin, scale);
         clipped
-            .map(|e| {
-                MeniscusElement::Moved(
-                    smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
-                        RescaleRenderElement::from_element(e, c, swell),
-                        shift,
-                        smithay::backend::renderer::element::utils::Relocate::Relative,
-                    ),
-                )
-            })
+            .map(|e| MeniscusElement::Scaled(RescaleRenderElement::from_element(e, o, k)))
             .collect()
     }
 
@@ -463,7 +456,6 @@ impl MeniscusState {
                             on(ghost.drop),
                             shown,
                             look.app as f32,
-                            None,
                             ghost.page,
                             scale,
                         ));
@@ -550,29 +542,37 @@ impl MeniscusState {
                 }
             });
 
-            let mini = self.mini_scale(id);
             let location = loc.to_f64().to_physical_precise_round(scale) - offset;
             let surface = window.toplevel().map(|t| t.wl_surface().clone());
 
             // While the app is still hidden in moving water, draw only water.
             let app_alpha = look.app as f32;
-            // Menus first (topmost): never clipped, and left out of a mini
-            // view, where they can't be used anyway.
-            if let (Some(surface), None, true) = (&surface, mini, app_alpha > 0.0) {
+            // Menus first (topmost): never clipped (they may stick out of
+            // the drop), but scaled with their app.
+            if let (Some(surface), true) = (&surface, app_alpha > 0.0) {
+                let (origin, k) = Self::app_view(&window, on(drop), shown);
+                let k = if Some(id) == cover { 1.0 } else { k };
+                let corner = physical(origin, scale);
                 for (popup, popup_offset) in PopupManager::popups_for_surface(surface) {
-                    let popup_offset = (window.geometry().loc + popup_offset
-                        - popup.geometry().loc)
-                        .to_physical_precise_round(scale);
+                    let at = (popup_offset - popup.geometry().loc).to_physical_precise_round(scale);
                     let popups: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                         render_elements_from_surface_tree(
                             renderer,
                             popup.wl_surface(),
-                            location + popup_offset,
+                            corner + at,
                             Scale::from(scale),
                             app_alpha,
                             Kind::Unspecified,
                         );
-                    elements.extend(popups.into_iter().map(MeniscusElement::Popup));
+                    if k == 1.0 {
+                        elements.extend(popups.into_iter().map(MeniscusElement::Popup));
+                    } else {
+                        elements.extend(popups.into_iter().map(|e| {
+                            MeniscusElement::ScaledPopup(RescaleRenderElement::from_element(
+                                e, corner, k,
+                            ))
+                        }));
+                    }
                 }
             }
             // Full: the app as it is, unclipped, with no water; and
@@ -602,7 +602,6 @@ impl MeniscusState {
                 on(drop),
                 shown,
                 app_alpha,
-                mini,
                 page,
                 scale,
             ));
