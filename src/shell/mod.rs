@@ -121,6 +121,8 @@ pub struct MeniscusState {
     /// Windows the app itself put in full screen (YouTube's button, F11):
     /// told "fullscreen" at their drop's size, so they fill the drop.
     app_fullscreen: std::collections::HashSet<WindowId>,
+    /// How each app is sized, beyond its drop (see `Sizing`).
+    sizing: HashMap<WindowId, Sizing>,
     /// Drop shader elements, kept between frames so unchanged drops cost no
     /// redraw.
     pub(crate) drop_cache: HashMap<(WindowId, String), render::CachedDrop>,
@@ -286,6 +288,7 @@ impl MeniscusState {
             next_id: 1,
             requested: HashMap::new(),
             app_fullscreen: std::collections::HashSet::new(),
+            sizing: HashMap::new(),
             drop_cache: HashMap::new(),
             wire_cache: HashMap::new(),
             backdrops: HashMap::new(),
@@ -543,19 +546,28 @@ impl MeniscusState {
 
     /// The size the app is asked to lay itself out at, whatever size its
     /// drop is: its page size (see `model::view`), or the whole page when
-    /// the drop fills it.
+    /// the drop fills it (never past the app's maximum). The page size
+    /// keeps the shape the drop had when the app appeared: an app that
+    /// answers with another shape (snapping to character cells, say) gets
+    /// a drop of its shape but isn't asked again for it, which would never
+    /// settle.
     pub fn layout_size(&self, id: WindowId) -> Option<Size> {
         let drop = self.desk.drop(id)?;
+        let max = self.max_size(id);
         if self.desk.is_full(id) {
-            return Some(Size::new(drop.content.w.round(), drop.content.h.round()));
+            let side = |v: f64, max: f64| if max > 0.0 { v.min(max) } else { v };
+            return Some(Size::new(
+                side(drop.content.w, max.w).round(),
+                side(drop.content.h, max.h).round(),
+            ));
         }
         let page = self.desk.size_of(id)?;
-        Some(view::layout_size(
-            drop.aspect(),
-            page,
-            self.min_size(id),
-            self.max_size(id),
-        ))
+        let aspect = self
+            .sizing
+            .get(&id)
+            .and_then(|s| s.aspect)
+            .unwrap_or_else(|| drop.aspect());
+        Some(view::layout_size(aspect, page, self.min_size(id), max))
     }
 
     /// How the app is shown in its drop: the content rectangle's corner
@@ -770,15 +782,28 @@ impl MeniscusState {
             content = ?self.desk.drop(id).map(|d| d.content),
             "app committed"
         );
+        let sizing = self.sizing.entry(id).or_default();
+        let drawn_before = sizing.drawn.replace(app_i);
+        // Follow each answer once: a fixed-size app redrawing at its own
+        // size again doesn't undo the user growing or shrinking its drop.
         if caught_up
-            && requested != Some(app_i)
+            && let Some(asked) = requested
+            && asked != app_i
+            && sizing.followed != Some((asked, app_i))
             && let Some(content) = self.desk.drop(id).map(|d| d.content)
         {
+            sizing.followed = Some((asked, app_i));
             let follow = view::follow_app(content, app);
             if (follow.w - content.w).abs() >= 0.5 || (follow.h - content.h).abs() >= 0.5 {
                 self.desk.set_content(id, follow);
                 self.needs_redraw = true;
             }
+        }
+        // The app is now shown at another scale: tell it where a still
+        // pointer is now.
+        if drawn_before.is_some_and(|d| d != app_i) {
+            let time = self.now_ms();
+            self.refresh_pointer_focus(time);
         }
     }
 
@@ -909,6 +934,17 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
         self.recall_drop(id, app_id);
+        // Its page size keeps this shape from now on, whatever the app
+        // answers (see `layout_size`).
+        let aspect = self.desk.drop(id).map(|d| d.aspect());
+        self.sizing.insert(
+            id,
+            Sizing {
+                aspect,
+                drawn: Some((geo.size.w, geo.size.h)),
+                ..Sizing::default()
+            },
+        );
         if wants_full {
             self.app_full_screen(id, true);
         }
@@ -946,6 +982,7 @@ impl MeniscusState {
         let (_, window) = self.windows.remove(index);
         self.requested.remove(&id);
         self.app_fullscreen.remove(&id);
+        self.sizing.remove(&id);
         self.drop_cache.retain(|k, _| k.0 != id);
         self.forget_window_memory(id);
         self.start_close(id);
@@ -1055,6 +1092,18 @@ fn set_mode(output: &Output, (w, h): (i32, i32), scale: f64) {
 
 /// Used when an app doesn't say how small it can go.
 pub const DEFAULT_MIN_SIZE: Size = Size::new(160.0, 100.0);
+
+/// How an app is sized, beyond its drop.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sizing {
+    /// The shape its page size is worked out from: its drop's when it
+    /// appeared.
+    aspect: Option<f64>,
+    /// The last answer (size asked, size drawn) its drop followed.
+    followed: Option<((i32, i32), (i32, i32))>,
+    /// The size it last drew at.
+    drawn: Option<(i32, i32)>,
+}
 
 /// What the pointer is over.
 #[derive(Debug, Clone)]

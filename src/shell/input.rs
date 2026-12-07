@@ -453,9 +453,9 @@ impl MeniscusState {
             if let Some(pointer) = self.seat.get_pointer() {
                 let focus = self.surface_under(self.input.pointer);
                 // In the app's own space, like every pointer position.
-                let scale = focus
-                    .as_ref()
-                    .and_then(|(s, _)| self.view_of_surface(s))
+                let scale = self
+                    .pointer_target(focus.as_ref().map(|(s, _)| s))
+                    .and_then(|s| self.view_of_surface(&s))
                     .map_or(1.0, |(_, scale)| scale);
                 let moved = Point::from((moved.x / scale, moved.y / scale));
                 pointer.relative_motion(
@@ -532,6 +532,19 @@ impl MeniscusState {
         pointer.frame(self);
     }
 
+    /// The surface pointer motion goes to: the one a held button was
+    /// pressed on (Smithay keeps it until release), else `under`.
+    fn pointer_target(
+        &self,
+        under: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    ) -> Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+        self.seat
+            .get_pointer()
+            .filter(|p| p.is_grabbed() && !self.input.buttons.is_empty())
+            .and_then(|p| p.current_focus())
+            .or_else(|| under.cloned())
+    }
+
     /// The pointer at `pos` as the app that gets it sees it: in the space of
     /// its window, which is drawn scaled into its drop (see `model::view`).
     /// Every surface of a window (subsurfaces and menus too) shares that
@@ -543,15 +556,9 @@ impl MeniscusState {
         pos: Point<f64, Logical>,
         under: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ) -> Point<f64, Logical> {
-        let held = self
-            .seat
-            .get_pointer()
-            .filter(|p| p.is_grabbed() && !self.input.buttons.is_empty())
-            .and_then(|p| p.current_focus());
-        match held
-            .as_ref()
-            .or(under)
-            .and_then(|s| self.view_of_surface(s))
+        match self
+            .pointer_target(under)
+            .and_then(|s| self.view_of_surface(&s))
         {
             Some((origin, scale)) => super::to_spoint(crate::model::view::to_app(
                 super::from_spoint(pos),

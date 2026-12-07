@@ -9,10 +9,10 @@
 ## Decisions
 
 - **Page size = the puddle's content size** for the drop's aspect on its monitor (`Drop::puddle_content`), kept within the app's xdg min/max size hints (`model::view::layout_size`). Why not "the size at first map, grown as the drop grows": the owner wants a shrunken drop to show the *whole* page, and a web page laid out at half the screen is still a narrower view. With the puddle rule a puddle shows the app at 1:1, everything smaller is the same layout shrunk, and nothing is ever magnified.
-- **Mod+F full screen:** the app is told "maximized" at the page's exact size (scale 1), as before.
+- **Mod+F full screen:** the app is told "maximized" at the page's exact size (scale 1), as before, but never past its max size hint.
 - **App-requested full screen** (YouTube, F11): told "fullscreen" at its page size, drawn scaled to its drop like any other.
 - **New apps** are offered their page size in the first configure (so they don't re-lay out a frame later); the new drop is still at most `NEW_DROP_MAX` of the page, so a new app starts shrunk to about 0.6.
-- **An app that draws another size than asked** (fixed-size apps): the drop takes the app's shape, keeping its width, but never shows the app bigger than 1:1 (`model::view::follow_app`).
+- **An app that draws another size than asked** (fixed-size apps, apps snapping to character cells): the drop takes the app's shape, keeping its width (`model::view::follow_app`), once per answer. Its page size keeps the shape the drop had when it appeared, so the app is not asked again (asking again never settled for cell-snapping apps). A fixed-size app grown by hand stays grown and is drawn magnified (review fix).
 - **Scale** = the content rectangle over the app's real size (uniform, smaller ratio); snapped to exactly 1 when within a pixel, so puddles and full screens stay sharp. Minified with the renderer's default linear filtering; no mipmaps.
 - **Input:** the pointer location handed to Smithay is in the target window's *app space* (`origin + (p - origin) / scale`). Every surface of a window (toplevel, subsurfaces, popups) shares that mapping, so Smithay's `location - surface_loc` is right for all of them. While a button is held (Smithay's click grab keeps the pressed surface), the mapping of the surface holding the grab is used. Relative motion is divided by the scale; pointer confinement clamps to the surface's on-screen (scaled) rectangle.
 - **Clicks go to the app at every size** (the old mini view only focused). Scrolling on a drop narrower than `TINY_DROP` still resizes.

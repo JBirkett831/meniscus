@@ -621,3 +621,129 @@ fn an_app_can_go_full_screen_and_come_back() {
     assert!(!states(&client).contains(&2));
     assert_eq!(drop_size(&meniscus.snapshot()), before);
 }
+
+/// Snap a size down to whole 9 x 19 character cells, as Emacs (pgtk) and
+/// cell-snapping terminals do.
+fn snap_to_cells((w, h): (i32, i32)) -> (i32, i32) {
+    (w / 9 * 9, h / 19 * 19)
+}
+
+#[test]
+fn an_app_that_snaps_to_character_cells_settles_at_once() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    // 16:10, so its page size is limited by the page's height and every
+    // snap makes it a little narrower.
+    let t = client.unmapped_toplevel();
+    client.attach_buffer(&t.surface, 1280, 800);
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    // Answer every size request the way a cell-snapping app does.
+    let mut answered = 0;
+    for _ in 0..10 {
+        for _ in 0..5 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            meniscus.snapshot();
+            client.roundtrip();
+        }
+        let n = client.state.configure_sizes.len();
+        if n == answered {
+            break;
+        }
+        answered = n;
+        let asked = *client.state.configure_sizes.last().unwrap();
+        let (w, h) = snap_to_cells(asked);
+        client.attach_buffer(&t.surface, w, h);
+        meniscus.snapshot();
+    }
+    let sizes = &client.state.configure_sizes;
+    // Asked once before it shows and once more as it shows (both for its
+    // page size); its snapped answer is taken, not argued with.
+    assert!(sizes.len() <= 2, "configures: {sizes:?}");
+    // The drop has the app's shape, and stays a sensible size.
+    let content = meniscus.snapshot().page.drop(id).unwrap().content;
+    let (w, h) = snap_to_cells(*sizes.last().unwrap());
+    assert!(
+        (content.w / content.h - w as f64 / h as f64).abs() < 0.01,
+        "{content:?} vs {w}x{h}"
+    );
+}
+
+#[test]
+fn a_fixed_size_app_grown_by_hand_stays_grown() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let t = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    client.roundtrip(); // gets and acks its page size, but stays WIN_W x WIN_H
+    client.attach_buffer(&t.surface, WIN_W, WIN_H);
+    let water = below_content(&meniscus.snapshot(), id);
+    meniscus.pointer_motion(water.x, water.y);
+    for _ in 0..5 {
+        meniscus.scroll(-15.0); // grow
+    }
+    let grown = meniscus.snapshot().page.drop(id).unwrap().content;
+    assert!(grown.w > WIN_W as f64 * 1.4);
+    // The app draws again, still at its own size: the drop stays grown.
+    client.attach_buffer(&t.surface, WIN_W, WIN_H);
+    meniscus.snapshot();
+    assert_eq!(meniscus.snapshot().page.drop(id).unwrap().content, grown);
+}
+
+#[test]
+fn when_the_app_changes_size_under_a_still_pointer_it_hears_the_new_position() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let t = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    let d = snap.page.drop(id).unwrap();
+    let o = d.content_origin();
+    let o = (o.x.round(), o.y.round());
+    meniscus.pointer_motion(o.0 + 80.0, o.1 + 45.0);
+    meniscus.pointer_motion(o.0 + 90.0, o.1 + 45.0);
+    client.roundtrip();
+    assert_eq!(client.state.motions.last(), Some(&(90.0, 45.0)));
+    // The app draws twice as big (same shape): it is now shown at half
+    // scale, so the still pointer is twice as far into it.
+    client.state.motions.clear();
+    client.attach_buffer(&t.surface, WIN_W * 2, WIN_H * 2);
+    meniscus.snapshot();
+    client.roundtrip();
+    assert_eq!(client.state.motions.last(), Some(&(180.0, 90.0)));
+}
+
+#[test]
+fn raw_motion_during_a_held_click_is_scaled_like_the_click() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _t = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    let centre = snap.page.drop(id).unwrap().centre;
+    // Shrink to half size (Alt + scroll over its middle).
+    meniscus.pointer_motion(centre.x, centre.y);
+    meniscus.key(KEY_LEFTALT, true);
+    for _ in 0..9 {
+        meniscus.scroll(15.0);
+    }
+    meniscus.key(KEY_LEFTALT, false);
+    let d = meniscus.snapshot().page.drop(id).unwrap();
+    let scale = d.content.w / WIN_W as f64;
+    client.listen_for_raw_motion();
+    meniscus.pointer_motion(d.centre.x, d.centre.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    // Out of the drop, with the button held: the app still has the pointer.
+    meniscus.pointer_motion(d.centre.x + 400.0, d.centre.y);
+    client.roundtrip();
+    client.state.relative.clear();
+    meniscus.pointer_motion(d.centre.x + 410.0, d.centre.y);
+    meniscus.pointer_button(BTN_LEFT, false);
+    client.roundtrip();
+    let (dx, _) = *client.state.relative.last().expect("raw motion");
+    assert!((dx - 10.0 / scale).abs() < 0.01, "{dx}");
+}

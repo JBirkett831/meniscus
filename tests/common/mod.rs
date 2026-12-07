@@ -345,6 +345,21 @@ impl Client {
         i
     }
 
+    /// Listen for raw (relative) pointer motion.
+    pub fn listen_for_raw_motion(&mut self) {
+        let pointer = self
+            .state
+            .pointer
+            .clone()
+            .expect("no pointer: bind the seat first");
+        let relative: ZwpRelativePointerManagerV1 = self
+            .globals
+            .bind(&self.qh, 1..=1, ())
+            .expect("zwp_relative_pointer_manager_v1");
+        relative.get_relative_pointer(&pointer, &self.qh, ());
+        self.roundtrip();
+    }
+
     /// Lock the pointer over `surface` (as Blender does when dragging a
     /// value) and listen for raw motion.
     pub fn lock_pointer(&mut self, surface: &WlSurface) {
@@ -357,11 +372,7 @@ impl Client {
             .globals
             .bind(&self.qh, 1..=1, ())
             .expect("zwp_pointer_constraints_v1");
-        let relative: ZwpRelativePointerManagerV1 = self
-            .globals
-            .bind(&self.qh, 1..=1, ())
-            .expect("zwp_relative_pointer_manager_v1");
-        relative.get_relative_pointer(&pointer, &self.qh, ());
+        self.listen_for_raw_motion();
         constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &self.qh, ());
         self.roundtrip();
     }

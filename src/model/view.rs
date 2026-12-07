@@ -67,13 +67,13 @@ pub fn to_screen(p: Point, origin: Point, scale: f64) -> Point {
 }
 
 /// The app drew at `app` though asked for another size: the drop takes the
-/// app's shape, keeping its width, but never shows the app bigger than it is.
+/// app's shape, keeping its width (and so its scale: a fixed-size app grown
+/// by hand is shown magnified).
 pub fn follow_app(content: Size, app: Size) -> Size {
     if app.w < 1.0 || app.h < 1.0 {
         return content;
     }
-    let w = content.w.min(app.w);
-    Size::new(w, w * app.h / app.w)
+    Size::new(content.w, content.w * app.h / app.w)
 }
 
 #[cfg(test)]
@@ -145,12 +145,12 @@ mod tests {
 
     #[test]
     fn a_drop_follows_an_app_that_picks_its_own_size() {
-        // A small fixed-size app: shown at 1:1, never magnified.
+        // The drop keeps its width and takes the app's shape, whether the
+        // app is smaller (shown magnified) or bigger (shown shrunk).
         assert_eq!(
             follow_app(Size::new(600.0, 400.0), Size::new(300.0, 300.0)),
-            Size::new(300.0, 300.0)
+            Size::new(600.0, 600.0)
         );
-        // A big one: the drop keeps its width and takes the app's shape.
         assert_eq!(
             follow_app(Size::new(600.0, 400.0), Size::new(1200.0, 1200.0)),
             Size::new(600.0, 600.0)
