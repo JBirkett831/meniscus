@@ -119,7 +119,7 @@ pub struct MeniscusState {
     /// The size each app was last asked to be (logical px).
     requested: HashMap<WindowId, (i32, i32)>,
     /// Windows the app itself put in full screen (YouTube's button, F11):
-    /// they are told "fullscreen", not "maximized".
+    /// told "fullscreen" at their drop's size, so they fill the drop.
     app_fullscreen: std::collections::HashSet<WindowId>,
     /// Drop shader elements, kept between frames so unchanged drops cost no
     /// redraw.
@@ -668,14 +668,12 @@ impl MeniscusState {
                 drop.content.w.max(min.w).round() as i32,
                 drop.content.h.max(min.h).round() as i32,
             );
-            // Full page: told it is maximized, so it drops its own rounded
-            // corners and shadow and really reaches the edges; or told it is
-            // fullscreen, when the app asked for that.
+            // An app that asked for full screen is told "fullscreen" at its
+            // drop's size, so it fills the drop (droplet, puddle or full
+            // page) with nothing but its content. A full page otherwise is
+            // told "maximized", so it drops its own corners and shadow.
             let full = self.desk.is_full(*id);
-            if !full {
-                self.app_fullscreen.remove(id);
-            }
-            let fullscreen = full && self.app_fullscreen.contains(id);
+            let fullscreen = self.app_fullscreen.contains(id);
             let maximized = full && !fullscreen;
             let states_match = toplevel.with_pending_state(|s| {
                 s.states.contains(xdg_toplevel::State::Fullscreen) == fullscreen
@@ -878,14 +876,14 @@ impl MeniscusState {
         self.refresh_pointer_focus(time);
     }
 
-    /// An app asked to go full screen (`on`) or to leave it.
+    /// An app asked to go full screen (`on`) or to leave it. The drop keeps
+    /// its size: the app fills whatever drop it is in (Mod+F grows the drop).
     pub(crate) fn app_full_screen(&mut self, id: WindowId, on: bool) {
         if on {
             self.app_fullscreen.insert(id);
-            self.desk.set_full(id, true);
             self.desk.focus(id);
-        } else if self.app_fullscreen.remove(&id) {
-            self.desk.set_full(id, false);
+        } else {
+            self.app_fullscreen.remove(&id);
         }
         self.needs_redraw = true;
     }

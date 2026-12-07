@@ -600,27 +600,34 @@ fn an_app_can_go_full_screen_and_come_back() {
     let t = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.focused().is_some());
     let id = snap.page.focused().unwrap();
+    let drop_size = |s: &meniscus::backend::none::Snapshot| {
+        let c = s.page.drop(id).unwrap().content;
+        (c.w.round() as i32, c.h.round() as i32)
+    };
+    let before = drop_size(&snap);
     // xdg_toplevel states: 1 maximized, 2 fullscreen.
     let states = |c: &Client| c.state.last_states[&t.toplevel.id()].clone();
+    // Roundtrip until the app has been told (or not told) "fullscreen".
+    let wait_for = |c: &mut Client, on: bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while states(c).contains(&2) != on && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            c.roundtrip();
+        }
+    };
 
+    // Full screen fills the drop, whatever its size: the drop stays put.
     t.toplevel.set_fullscreen(None);
-    client.roundtrip();
-    let full = eventually(&meniscus, |s| {
-        s.page
-            .drop(id)
-            .is_some_and(|d| d.content.w == SIZE.0 as f64)
-    });
-    assert_eq!(full.page.drop(id).unwrap().content.h, SIZE.1 as f64);
-    client.roundtrip();
-    assert_eq!(client.state.configure_sizes.last(), Some(&SIZE));
+    wait_for(&mut client, true);
     assert!(states(&client).contains(&2), "told it is fullscreen");
     assert!(!states(&client).contains(&1), "not maximized");
+    assert_eq!(client.state.configure_sizes.last(), Some(&before));
+    let snap = meniscus.snapshot();
+    assert_eq!(drop_size(&snap), before, "the drop keeps its size");
+    assert!(!snap.page.is_full(id), "the drop is not grown to the page");
 
     t.toplevel.unset_fullscreen();
-    client.roundtrip();
-    eventually(&meniscus, |s| {
-        s.page.drop(id).is_some_and(|d| d.content.w == WIN_W as f64)
-    });
-    client.roundtrip();
+    wait_for(&mut client, false);
     assert!(!states(&client).contains(&2));
+    assert_eq!(drop_size(&meniscus.snapshot()), before);
 }
