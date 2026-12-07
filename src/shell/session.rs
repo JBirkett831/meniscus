@@ -24,7 +24,19 @@ pub struct SessionPlan {
     pub export: Vec<String>,
     /// Names to remove from systemd again on exit.
     pub unset: Vec<String>,
+    /// Commands run once the environment is exported.
+    pub after_export: Vec<Vec<String>>,
 }
+
+/// Portal services that may still be running from an earlier session (niri,
+/// Plasma): xdg-desktop-portal reads XDG_CURRENT_DESKTOP (which portals to
+/// use) only when it starts, and the backends stay on the old display.
+/// Restarted only if running (`try-restart`); D-Bus starts them otherwise.
+pub const PORTALS: &[&str] = &[
+    "xdg-desktop-portal.service",
+    "xdg-desktop-portal-gtk.service",
+    "xdg-desktop-portal-wlr.service",
+];
 
 /// Lock after this long with no input (s), and before sleeping.
 pub const LOCK_AFTER: u32 = 600;
@@ -86,11 +98,18 @@ pub fn plan(socket: &str, x_display: Option<u32>, mako_config: bool) -> SessionP
         .map(|s| s.to_string())
         .collect(),
     );
+    let mut restart = vec![
+        "systemctl".to_string(),
+        "--user".to_string(),
+        "try-restart".to_string(),
+    ];
+    restart.extend(PORTALS.iter().map(|s| s.to_string()));
     SessionPlan {
         x_display,
         helpers,
         export,
         unset,
+        after_export: vec![restart],
     }
 }
 
@@ -127,6 +146,9 @@ impl MeniscusState {
                 .arg("--systemd")
                 .args(&plan.export),
         );
+        for argv in &plan.after_export {
+            run_quietly(Command::new(&argv[0]).args(&argv[1..]));
+        }
         for argv in &plan.helpers {
             if let Some(child) = self.spawn_helper(argv) {
                 self.helpers.push(child);
@@ -209,6 +231,22 @@ mod tests {
                 .contains(&"XDG_CURRENT_DESKTOP=meniscus".to_string())
         );
         assert_eq!(p.unset, vec!["WAYLAND_DISPLAY", "DISPLAY"]);
+    }
+
+    #[test]
+    fn portals_from_an_earlier_session_are_restarted_after_the_export() {
+        let p = plan("wayland-1", None, false);
+        assert_eq!(
+            p.after_export,
+            vec![vec![
+                "systemctl",
+                "--user",
+                "try-restart",
+                "xdg-desktop-portal.service",
+                "xdg-desktop-portal-gtk.service",
+                "xdg-desktop-portal-wlr.service",
+            ]]
+        );
     }
 
     #[test]
