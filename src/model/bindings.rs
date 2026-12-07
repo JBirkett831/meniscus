@@ -56,6 +56,42 @@ pub mod keysym {
     pub const DOWN: u32 = 0xff54;
 }
 
+/// Media keys (volume, brightness, playback; also the Touch Bar's
+/// buttons). Each runs a command, with no modifier, even on the lock screen.
+pub mod media {
+    pub const RAISE_VOLUME: u32 = 0x1008_ff13;
+    pub const LOWER_VOLUME: u32 = 0x1008_ff11;
+    pub const MUTE: u32 = 0x1008_ff12;
+    pub const MIC_MUTE: u32 = 0x1008_ffb2;
+    pub const BRIGHTNESS_UP: u32 = 0x1008_ff02;
+    pub const BRIGHTNESS_DOWN: u32 = 0x1008_ff03;
+    pub const KBD_LIGHT_UP: u32 = 0x1008_ff05;
+    pub const KBD_LIGHT_DOWN: u32 = 0x1008_ff06;
+    pub const PLAY: u32 = 0x1008_ff14;
+    pub const PAUSE: u32 = 0x1008_ff31;
+    pub const NEXT: u32 = 0x1008_ff17;
+    pub const PREVIOUS: u32 = 0x1008_ff16;
+}
+
+/// The command a media key runs, if it is one.
+pub fn media_command(keysym: u32) -> Option<&'static [&'static str]> {
+    const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+    Some(match keysym {
+        media::RAISE_VOLUME => &["wpctl", "set-volume", "-l", "1.0", SINK, "5%+"],
+        media::LOWER_VOLUME => &["wpctl", "set-volume", SINK, "5%-"],
+        media::MUTE => &["wpctl", "set-mute", SINK, "toggle"],
+        media::MIC_MUTE => &["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+        media::BRIGHTNESS_UP => &["brightnessctl", "--class=backlight", "set", "+5%"],
+        media::BRIGHTNESS_DOWN => &["brightnessctl", "--class=backlight", "set", "5%-"],
+        media::KBD_LIGHT_UP => &["brightnessctl", "--device=*kbd_backlight", "set", "+10%"],
+        media::KBD_LIGHT_DOWN => &["brightnessctl", "--device=*kbd_backlight", "set", "10%-"],
+        media::PLAY | media::PAUSE => &["playerctl", "play-pause"],
+        media::NEXT => &["playerctl", "next"],
+        media::PREVIOUS => &["playerctl", "previous"],
+        _ => return None,
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Bindings {
     modifier: Modifier,
@@ -109,6 +145,17 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_keys_run_commands_and_letters_do_not() {
+        assert_eq!(media_command(media::RAISE_VOLUME).unwrap()[0], "wpctl");
+        assert_eq!(
+            media_command(media::BRIGHTNESS_DOWN).unwrap()[0],
+            "brightnessctl"
+        );
+        assert_eq!(media_command(media::PLAY), media_command(media::PAUSE));
+        assert_eq!(media_command(keysym::Q), None);
+    }
 
     const ALT: Mods = Mods {
         alt: true,

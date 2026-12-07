@@ -65,6 +65,28 @@ enum KeyOutcome {
     SwitchVt(i32),
     /// The power key, while meniscus is the session: sleep.
     Sleep,
+    /// A media key: run its command.
+    Media(&'static [&'static str]),
+}
+
+/// Run a media key's command in the background. It isn't an app, so it
+/// gets no drop, no wire and no launch.
+fn run_media(argv: &'static [&'static str]) {
+    let (program, args) = argv.split_first().expect("media command is never empty");
+    tracing::debug!(?argv, "media key");
+    match std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(err) => tracing::warn!(program, %err, "media key: could not run"),
+    }
 }
 
 /// The shortcuts that, pressed on the wheel, act on all its drops.
@@ -166,6 +188,13 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Sleep));
                 }
+                // Media keys work everywhere, the lock screen included.
+                if let Some(argv) =
+                    crate::model::bindings::media_command(keysym.modified_sym().raw())
+                {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Media(argv)));
+                }
                 // Locked: every key is the lock screen's, no shortcut works.
                 if me.is_locked() {
                     return FilterResult::Forward;
@@ -209,6 +238,7 @@ impl MeniscusState {
                     switch(vt);
                 }
             }
+            Some(KeyOutcome::Media(argv)) => run_media(argv),
             Some(KeyOutcome::Sleep) => {
                 tracing::info!("power key: going to sleep");
                 // Off the main loop: systemctl waits on logind.
