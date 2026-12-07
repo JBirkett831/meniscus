@@ -2,7 +2,8 @@
 //!
 //! It starts X11 support (xwayland-satellite), tells D-Bus and the systemd
 //! user manager where meniscus is (so portals and services find it), starts
-//! notifications (mako) and idle locking (swayidle), and undoes all of that
+//! notifications (mako), idle locking (swayidle) and the polkit agent (the
+//! password window for `pkexec`, e.g. installing an RPM), and undoes all of that
 //! when it stops. Nested inside another desktop it must not run: the
 //! environment it exports would point that desktop's services at meniscus.
 
@@ -47,9 +48,20 @@ const LOCK: &str = "swaylock -f -c 000000 --indicator-idle-visible -F";
 /// Safyre's mako config, if installed.
 pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
 
+/// The polkit authentication agent (asks for the password when an app
+/// needs to do something as root). KDE's: Qt, so it works on Wayland, and
+/// already on Safyre (safyre-session requires polkit-kde).
+pub const POLKIT_AGENT: &str = "/usr/libexec/kf6/polkit-kde-authentication-agent-1";
+
 /// What to start for a session on Wayland socket `socket`, with X display
-/// `x_display` free for X11 apps, and whether Safyre's mako config exists.
-pub fn plan(socket: &str, x_display: Option<u32>, mako_config: bool) -> SessionPlan {
+/// `x_display` free for X11 apps, whether Safyre's mako config exists, and
+/// whether the polkit agent is installed.
+pub fn plan(
+    socket: &str,
+    x_display: Option<u32>,
+    mako_config: bool,
+    polkit_agent: bool,
+) -> SessionPlan {
     let mut helpers = Vec::new();
     let mut export = vec![
         format!("WAYLAND_DISPLAY={socket}"),
@@ -67,6 +79,9 @@ pub fn plan(socket: &str, x_display: Option<u32>, mako_config: bool) -> SessionP
         mako.extend(["-c".to_string(), MAKO_CONFIG.to_string()]);
     }
     helpers.push(mako);
+    if polkit_agent {
+        helpers.push(vec![POLKIT_AGENT.to_string()]);
+    }
     helpers.push(
         [
             "swayidle",
@@ -138,6 +153,7 @@ impl MeniscusState {
             &socket.to_string_lossy(),
             x,
             Path::new(MAKO_CONFIG).is_file(),
+            Path::new(POLKIT_AGENT).is_file(),
         );
         tracing::info!(?plan.x_display, "starting the session");
         self.x_display = plan.x_display;
@@ -216,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_session_starts_x11_notifications_and_idle_locking() {
-        let p = plan("wayland-1", Some(2), true);
+        let p = plan("wayland-1", Some(2), true, false);
         assert_eq!(p.helpers[0], vec!["xwayland-satellite", ":2"]);
         assert_eq!(p.helpers[1], vec!["mako", "-c", MAKO_CONFIG]);
         assert_eq!(p.helpers[2][0], "swayidle");
@@ -235,7 +251,7 @@ mod tests {
 
     #[test]
     fn portals_from_an_earlier_session_are_restarted_after_the_export() {
-        let p = plan("wayland-1", None, false);
+        let p = plan("wayland-1", None, false, false);
         assert_eq!(
             p.after_export,
             vec![vec![
@@ -251,7 +267,7 @@ mod tests {
 
     #[test]
     fn without_a_free_x_display_there_is_no_x11_and_no_display() {
-        let p = plan("wayland-1", None, false);
+        let p = plan("wayland-1", None, false, false);
         assert!(p.helpers.iter().all(|h| h[0] != "xwayland-satellite"));
         assert!(p.export.iter().all(|e| !e.starts_with("DISPLAY=")));
         assert_eq!(
@@ -259,6 +275,15 @@ mod tests {
             vec!["mako"],
             "plain mako without Safyre's config"
         );
+    }
+
+    #[test]
+    fn the_polkit_agent_starts_when_installed() {
+        let p = plan("wayland-1", None, true, true);
+        assert_eq!(p.helpers[1], vec![POLKIT_AGENT]);
+        assert_eq!(p.helpers[2][0], "swayidle");
+        let p = plan("wayland-1", None, true, false);
+        assert!(p.helpers.iter().all(|h| h[0] != POLKIT_AGENT));
     }
 
     #[test]
