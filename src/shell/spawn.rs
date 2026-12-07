@@ -45,18 +45,17 @@ pub fn child_env(socket_name: &OsStr, x_display: Option<u32>) -> ChildEnv {
 }
 
 impl MeniscusState {
-    /// Start a program (`argv[0]` plus arguments) inside meniscus.
-    pub fn spawn(&mut self, argv: &[String]) {
-        let Some((program, args)) = argv.split_first() else {
-            return;
-        };
+    /// Start a program (`argv[0]` plus arguments) inside meniscus. Returns
+    /// its process id.
+    pub fn spawn(&mut self, argv: &[String]) -> Option<u32> {
+        let (program, args) = argv.split_first()?;
         if self.spawned.len() >= 64 {
             self.spawned.remove(0);
         }
         self.spawned.push(argv.to_vec());
         let Some(socket) = self.socket_name.clone() else {
             tracing::warn!(program, "no socket to start apps on");
-            return;
+            return None;
         };
         let env = child_env(&socket, self.x_display);
         let mut cmd = Command::new(program);
@@ -70,13 +69,18 @@ impl MeniscusState {
         cmd.process_group(0);
         match cmd.spawn() {
             Ok(mut child) => {
-                tracing::info!(program, pid = child.id(), "started");
+                let pid = child.id();
+                tracing::info!(program, pid, "started");
                 // Wait for it in the background so it doesn't linger as a zombie.
                 std::thread::spawn(move || {
                     let _ = child.wait();
                 });
+                Some(pid)
             }
-            Err(err) => tracing::warn!(program, %err, "could not start"),
+            Err(err) => {
+                tracing::warn!(program, %err, "could not start");
+                None
+            }
         }
     }
 }

@@ -18,6 +18,9 @@ pub enum MotionKind {
     Fall,
     /// A bead runs along the wire from `from` and swells into the drop.
     Travel { from: Point },
+    /// Opened from the wheel: a bead runs out of the corner at `from` along
+    /// the wheel's sweeping wire, then swells into the drop.
+    Launch { from: Point },
     /// The drop shrinks to a bead that dries away.
     Close,
     /// Put away: the drop shrinks into its bead at `to`, the app fading out.
@@ -82,6 +85,9 @@ pub const TRAVEL_RUN: f64 = 360.0;
 pub const TRAVEL_SWELL: f64 = 220.0;
 pub const TRAVEL_FOCUS: f64 = 200.0;
 pub const TRAVEL_TOTAL: f64 = 680.0;
+// Launch from the wheel (ms): a longer run, the page is wide.
+pub const LAUNCH_RUN: f64 = 640.0;
+pub const LAUNCH_TOTAL: f64 = LAUNCH_RUN + TRAVEL_TOTAL - TRAVEL_RUN;
 // Close (ms).
 pub const CLOSE_SHRINK: f64 = 260.0;
 pub const CLOSE_DRY: f64 = 300.0;
@@ -173,6 +179,7 @@ impl Motion {
         match self.kind {
             MotionKind::Fall => FALL_TOTAL.max(FALL_DROP + FALL_RIPPLE),
             MotionKind::Travel { .. } => TRAVEL_TOTAL,
+            MotionKind::Launch { .. } => LAUNCH_TOTAL,
             MotionKind::Close => CLOSE_TOTAL,
             MotionKind::PutAway { .. } => PUT_AWAY,
             MotionKind::Restore { .. } => RESTORE,
@@ -192,11 +199,28 @@ impl Motion {
         let ms = self.elapsed(now);
         match self.kind {
             MotionKind::Fall => fall(drop, page, ms),
-            MotionKind::Travel { from } => travel(drop, from, ms),
+            MotionKind::Travel { from } => {
+                run_and_swell(drop, Curve::hanging(from, drop.centre), TRAVEL_RUN, ms)
+            }
+            MotionKind::Launch { from } => {
+                run_and_swell(drop, Curve::swept(from, drop.centre), LAUNCH_RUN, ms)
+            }
             MotionKind::Close => close(drop, ms),
             MotionKind::PutAway { to } => put_away(drop, to, ms),
             MotionKind::Restore { from } => restore(drop, from, ms),
         }
+    }
+
+    /// While a bead is still running along its wire to this drop: how far
+    /// along it is (0..1), so the wire can be drawn only that far.
+    pub fn wire_reach(&self, now: u64) -> Option<f64> {
+        let run = match self.kind {
+            MotionKind::Travel { .. } => TRAVEL_RUN,
+            MotionKind::Launch { .. } => LAUNCH_RUN,
+            _ => return None,
+        };
+        let ms = self.elapsed(now);
+        (ms < run).then(|| ease_in_out(phase(ms, 0.0, run)))
     }
 
     /// Rings this motion has spreading on the page now.
@@ -227,7 +251,10 @@ impl Motion {
                     strength: 0.22 * (1.0 - t),
                 }]
             }
-            MotionKind::Travel { .. } | MotionKind::PutAway { .. } | MotionKind::Restore { .. } => {
+            MotionKind::Travel { .. }
+            | MotionKind::Launch { .. }
+            | MotionKind::PutAway { .. }
+            | MotionKind::Restore { .. } => {
                 vec![]
             }
         }
@@ -255,14 +282,16 @@ fn fall(drop: Drop, page: Size, ms: f64) -> Look {
     look
 }
 
-fn travel(drop: Drop, from: Point, ms: f64) -> Look {
+/// A bead runs along `wire` (ending at the drop's centre) for `run` ms,
+/// then swells into the drop, and the app shows last.
+fn run_and_swell(drop: Drop, wire: Curve, run: f64, ms: f64) -> Look {
+    let total = run + TRAVEL_SWELL + (TRAVEL_TOTAL - TRAVEL_RUN - TRAVEL_SWELL);
     let mut look = Look::at_rest(drop);
-    look.app = ease_in_out(phase(ms, TRAVEL_TOTAL - TRAVEL_FOCUS, TRAVEL_FOCUS));
-    if ms < TRAVEL_RUN {
-        let t = ease_in_out(phase(ms, 0.0, TRAVEL_RUN));
-        look.drop = bead_drop(Curve::hanging(from, drop.centre).at(t));
-    } else if ms < TRAVEL_RUN + TRAVEL_SWELL {
-        look.drop = grow(drop, overshoot(phase(ms, TRAVEL_RUN, TRAVEL_SWELL)));
+    look.app = ease_in_out(phase(ms, total - TRAVEL_FOCUS, TRAVEL_FOCUS));
+    if ms < run {
+        look.drop = bead_drop(wire.at(ease_in_out(phase(ms, 0.0, run))));
+    } else if ms < run + TRAVEL_SWELL {
+        look.drop = grow(drop, overshoot(phase(ms, run, TRAVEL_SWELL)));
     }
     look
 }
@@ -495,5 +524,25 @@ mod tests {
             assert!(p.x >= last, "moves one way");
             last = p.x;
         }
+    }
+
+    #[test]
+    fn launch_runs_a_bead_out_of_the_wheel_along_its_wire() {
+        let from = Point::new(0.0, PAGE.h);
+        let m = Motion::new(MotionKind::Launch { from }, 0);
+        assert_eq!(m.look(drop(), PAGE, 0).drop.centre, from);
+        let wire = Curve::swept(from, drop().centre);
+        let mut last = -1.0;
+        for ms in steps(LAUNCH_RUN).take_while(|&ms| (ms as f64) < LAUNCH_RUN) {
+            let look = m.look(drop(), PAGE, ms);
+            assert!(wire.distance(look.drop.centre) < 0.5, "on the wire");
+            assert_eq!(look.app, 0.0, "only a bead while it runs");
+            let reach = m.wire_reach(ms).unwrap();
+            assert!(reach >= last, "the wire only grows");
+            last = reach;
+        }
+        assert!(m.wire_reach(LAUNCH_RUN as u64).is_none());
+        assert_eq!(m.duration(), LAUNCH_TOTAL);
+        assert!(m.look(drop(), PAGE, LAUNCH_TOTAL as u64).is_rest(&drop()));
     }
 }

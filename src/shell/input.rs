@@ -41,12 +41,22 @@ pub fn scroll_notches(frame: &AxisFrame) -> f64 {
 /// What a key press turned out to be.
 enum KeyOutcome {
     Action(Action),
+    /// A shortcut pressed on the wheel: for every drop wired to it.
+    Wheel(Action),
     /// A key for the open ring: its keysym and the character it types.
     Ring(u32, Option<char>),
     /// Switch to text console N.
     SwitchVt(i32),
     /// The power key, while meniscus is the session: sleep.
     Sleep,
+}
+
+/// The shortcuts that, pressed on the wheel, act on all its drops.
+fn for_wheel(action: Action) -> bool {
+    matches!(
+        action,
+        Action::PutAway | Action::CloseFocused | Action::TogglePuddle
+    )
 }
 
 /// XF86PowerOff, the power key (the Touch ID key on a Mac).
@@ -152,8 +162,17 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(match action {
                         Some(a @ (Action::ToggleRing | Action::Quit)) => KeyOutcome::Action(a),
+                        Some(a) if for_wheel(a) => KeyOutcome::Wheel(a),
                         _ => KeyOutcome::Ring(sym.raw(), sym.key_char()),
                     }));
+                }
+                // With the pointer on the wheel, a shortcut for a drop is
+                // for every drop wired to the wheel.
+                if let Some(a) = action.filter(|&a| for_wheel(a))
+                    && me.pointer_on_wheel()
+                {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Wheel(a)));
                 }
                 match action {
                     Some(action) => {
@@ -166,6 +185,7 @@ impl MeniscusState {
             .flatten();
         match outcome {
             Some(KeyOutcome::Action(action)) => self.run_action(action),
+            Some(KeyOutcome::Wheel(action)) => self.run_wheel_action(action),
             Some(KeyOutcome::Ring(sym, text)) => self.ring_key(sym, text),
             Some(KeyOutcome::SwitchVt(vt)) => {
                 self.release_all_input(time);
@@ -193,7 +213,9 @@ impl MeniscusState {
     pub fn run_action(&mut self, action: Action) {
         tracing::debug!(?action, "shortcut");
         match action {
-            Action::SpawnTerminal => self.spawn(&["kitty".to_string()]),
+            Action::SpawnTerminal => {
+                let _ = self.spawn(&["kitty".to_string()]);
+            }
             Action::CloseFocused => self.close_focused(),
             Action::TogglePuddle => {
                 if let Some(id) = self.desk.focused() {
@@ -221,6 +243,82 @@ impl MeniscusState {
                 }
             }
             Action::Quit => self.quit(),
+        }
+    }
+
+    /// Whether the pointer is on the wheel in the bottom-left corner.
+    pub(crate) fn pointer_on_wheel(&self) -> bool {
+        let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+        crate::model::ring::in_corner(p, self.desk.primary_size())
+    }
+
+    /// A shortcut pressed on the wheel: it acts on every drop wired to the
+    /// wheel at once. Putting away puts them all away, or, when they are
+    /// all beads already, brings them all back.
+    pub fn run_wheel_action(&mut self, action: Action) {
+        self.close_ring();
+        let group = self.desk.on_wheel();
+        if group.is_empty() {
+            return self.run_action(action);
+        }
+        tracing::info!(?action, drops = group.len(), "shortcut on the wheel");
+        match action {
+            Action::PutAway => {
+                let shown: Vec<WindowId> = group
+                    .iter()
+                    .copied()
+                    .filter(|&id| !self.desk.is_away(id))
+                    .collect();
+                // All at once, so each bead's place on the wheel's arc is
+                // known before any starts moving.
+                if shown.is_empty() {
+                    let from: Vec<_> = group
+                        .iter()
+                        .map(|&id| (id, self.desk.bead_position(id)))
+                        .collect();
+                    for (id, from) in from {
+                        if self.desk.restore(id) {
+                            self.start_restore(id, from);
+                            self.set_suspended(id, false);
+                        }
+                    }
+                } else {
+                    let drops: Vec<_> = shown
+                        .into_iter()
+                        .filter_map(|id| Some((id, self.desk.drop(id)?)))
+                        .collect();
+                    let drops: Vec<_> = drops
+                        .into_iter()
+                        .filter(|&(id, _)| self.desk.put_away(id))
+                        .collect();
+                    for (id, drop) in drops {
+                        self.start_put_away(id, drop);
+                        self.set_suspended(id, true);
+                    }
+                }
+                self.needs_redraw = true;
+                self.sync_focus();
+                let time = self.now_ms();
+                self.refresh_pointer_focus(time);
+            }
+            Action::CloseFocused => {
+                for id in group {
+                    if let Some(toplevel) = self.window(id).and_then(|w| w.toplevel()) {
+                        toplevel.send_close();
+                    }
+                }
+            }
+            Action::TogglePuddle => {
+                for id in group {
+                    if !self.desk.is_away(id) {
+                        self.desk.toggle_puddle(id);
+                    }
+                }
+                self.needs_redraw = true;
+                let time = self.now_ms();
+                self.refresh_pointer_focus(time);
+            }
+            other => self.run_action(other),
         }
     }
 
@@ -366,10 +464,13 @@ impl MeniscusState {
             if !pressed && button == BTN_LEFT {
                 self.input.wiring = None;
                 self.input.focus_only.remove(&button);
-                if let Some(to) = self.desk.window_at(crate::model::Point::new(
-                    self.input.pointer.x,
-                    self.input.pointer.y,
-                )) {
+                let over = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+                let to = if self.pointer_on_wheel() {
+                    Some(WindowId::WHEEL)
+                } else {
+                    self.desk.window_at(over)
+                };
+                if let Some(to) = to {
                     if self.desk.link(from, to, WireKind::Manual) {
                         tracing::info!(?from, ?to, "wired by hand");
                     } else {
@@ -401,6 +502,27 @@ impl MeniscusState {
             self.refresh_pointer_focus(time);
             // A click on a bead brings its drop back.
             let p = crate::model::Point::new(self.input.pointer.x, self.input.pointer.y);
+            // Shift+Mod+drag from anywhere in a drop (or from the wheel)
+            // draws a wire; it becomes one if let go over another drop or
+            // the wheel.
+            let mods = self.mods();
+            if button == BTN_LEFT && mods.shift && self.bindings.modifier_held(mods) {
+                let from = if self.pointer_on_wheel() {
+                    Some(WindowId::WHEEL)
+                } else {
+                    self.desk.window_at(p)
+                };
+                if let Some(from) = from {
+                    tracing::info!(?from, "drawing a wire (Shift+Mod)");
+                    if from != WindowId::WHEEL {
+                        self.desk.focus(from);
+                        self.sync_focus();
+                    }
+                    self.input.wiring = Some(from);
+                    self.input.focus_only.insert(button);
+                    return;
+                }
+            }
             // A click in the bottom-left corner (not on an app) opens the ring.
             if button == BTN_LEFT
                 && crate::model::ring::in_corner(p, self.desk.primary_size())

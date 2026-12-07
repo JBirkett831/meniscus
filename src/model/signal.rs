@@ -89,6 +89,9 @@ impl Signal {
 
 /// How far the middle of a wire sags, as a share of its length.
 pub const SAG: f64 = 0.06;
+/// How far across a wheel's wire its bend sits (0 = straight up out of the
+/// corner, then across).
+pub const SWEEP: f64 = 0.12;
 /// A point this close to a wire (logical px) is on it.
 pub const WIRE_HIT: f64 = 6.0;
 /// Straight pieces used to measure distance to a curve.
@@ -112,6 +115,16 @@ impl Curve {
         Self {
             from,
             control: Point::new(mid.x, mid.y + 2.0 * SAG * len),
+            to,
+        }
+    }
+
+    /// A wire out of the wheel's corner: it leaves upward, out of the
+    /// ring, and sweeps round to arrive from the side.
+    pub fn swept(from: Point, to: Point) -> Self {
+        Self {
+            from,
+            control: Point::new(from.x + SWEEP * (to.x - from.x), to.y),
             to,
         }
     }

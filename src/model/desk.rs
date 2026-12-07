@@ -342,6 +342,25 @@ impl Desk {
             .collect()
     }
 
+    /// Where the wheel's wires start, on the desk.
+    pub fn wheel_point(&self) -> Option<Point> {
+        let m = self.monitors.first()?;
+        Some(m.to_desk(m.page.wheel_point()))
+    }
+
+    /// Where a window (or the wheel) shows: drop centre, bead or corner.
+    pub fn anchor(&self, id: WindowId) -> Option<Point> {
+        let m = &self.monitors[self.index_of(id)?];
+        m.page.anchor(id).map(|p| m.to_desk(p))
+    }
+
+    /// The windows wired to the wheel.
+    pub fn on_wheel(&self) -> Vec<WindowId> {
+        self.monitors
+            .first()
+            .map_or(Vec::new(), |m| m.page.on_wheel())
+    }
+
     pub fn wire_at(&self, p: Point) -> Option<(WindowId, WindowId)> {
         self.monitors
             .iter()
@@ -428,6 +447,10 @@ impl Desk {
     }
 
     fn index_of(&self, id: WindowId) -> Option<usize> {
+        if id == WindowId::WHEEL {
+            // The wheel lives on the first page.
+            return (!self.monitors.is_empty()).then_some(0);
+        }
         self.monitors
             .iter()
             .position(|m| m.page.index(id).is_some() || m.page.is_away(id))

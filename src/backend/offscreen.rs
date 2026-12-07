@@ -33,7 +33,7 @@ use crate::{
     },
     shell::{
         MeniscusState,
-        drops::{DropShaders, MeniscusElement},
+        drops::{BACKDROP_DENSITY, Backdrop, DropShaders, MeniscusElement},
         render::PAGE,
     },
 };
@@ -61,7 +61,7 @@ pub struct FakeWindow {
 
 pub const SCENES: &[&str] = &[
     "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring", "fall", "travel",
-    "close", "away", "back",
+    "close", "away", "back", "wheel", "launch",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -69,6 +69,8 @@ pub const SCENES: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct Links {
     pub wires: Vec<(usize, usize)>,
+    /// Windows wired to the wheel.
+    pub wheel: Vec<usize>,
     pub beads: Vec<usize>,
     /// The half-ring, open, with these app names and this filter typed.
     pub ring: Option<(Vec<&'static str>, &'static str)>,
@@ -114,6 +116,24 @@ pub fn scene_links(name: &str) -> Links {
                 1,
                 MotionKind::Restore {
                     from: Point::new(1896.0, 1056.0),
+                },
+            )),
+            ..Links::default()
+        },
+        // 0 and 2 hang from the wheel; 1 is put away there too.
+        "wheel" => Links {
+            wires: vec![(0, 3)],
+            wheel: vec![0, 1, 2],
+            beads: vec![1],
+            ..Links::default()
+        },
+        // Drop 1 just opened from the wheel: its bead is on the way.
+        "launch" => Links {
+            wheel: vec![0, 1],
+            motion: Some((
+                1,
+                MotionKind::Launch {
+                    from: Point::new(0.0, 1080.0),
                 },
             )),
             ..Links::default()
@@ -205,13 +225,13 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
             drop: Drop::new(Point::new(960.0, 540.0), Drop::puddle_content(1.6, page)),
             grey: 0.82,
         }],
-        "wires" => vec![
+        "wires" | "wheel" => vec![
             at(380.0, 420.0, 420.0, 280.0, 0.80),
             at(980.0, 380.0, 460.0, 300.0, 0.86),
             at(1560.0, 700.0, 380.0, 240.0, 0.78),
             at(1500.0, 300.0, 240.0, 160.0, 0.82),
         ],
-        "fall" | "travel" | "close" | "away" | "back" => vec![
+        "fall" | "travel" | "close" | "away" | "back" | "launch" => vec![
             at(560.0, 520.0, 520.0, 330.0, 0.80),
             at(1300.0, 560.0, 560.0, 350.0, 0.72),
         ],
@@ -256,6 +276,9 @@ pub fn scene_page(windows: &[FakeWindow], links: &Links, page: Size) -> Page {
             WireKind::Manual,
         );
     }
+    for &i in &links.wheel {
+        model.link(WindowId::WHEEL, WindowId(i as u64 + 1), WireKind::Opened);
+    }
     for &i in &links.beads {
         model.put_away(WindowId(i as u64 + 1));
     }
@@ -263,7 +286,8 @@ pub fn scene_page(windows: &[FakeWindow], links: &Links, page: Size) -> Page {
 }
 
 /// What to draw for a scene, topmost first.
-pub fn scene_elements(
+/// What lies on the scene's page under every drop: ripples and wires.
+pub fn scene_page_elements(
     shaders: &DropShaders,
     windows: &[FakeWindow],
     links: &Links,
@@ -272,24 +296,75 @@ pub fn scene_elements(
 ) -> Vec<MeniscusElement> {
     let model = scene_page(windows, links, page);
     let mut out = Vec::new();
-    for id in model.beads() {
-        if let Some(at) = model.bead_position(id) {
-            out.push(MeniscusElement::Shader(shaders.bead(at, 1.0, scale)));
+    if let Some((i, kind)) = links.motion
+        && let Some(drop) = model.drop(WindowId(i as u64 + 1))
+    {
+        for ring in Motion::new(kind, 0).rings(drop, page, links.at) {
+            out.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
         }
     }
     let moving = links
         .motion
         .map(|(i, kind)| (WindowId(i as u64 + 1), Motion::new(kind, 0)));
-    let mut rings = Vec::new();
+    for mut path in model.wire_paths() {
+        if let Some((id, m)) = moving
+            && let Some(t) = m.wire_reach(links.at)
+        {
+            if path.b == id {
+                path.curve = path.curve.piece(0.0, t);
+            } else if path.a == id {
+                path.curve = path.curve.piece(1.0 - t, 1.0);
+            }
+        }
+        out.extend(
+            shaders
+                .wire(&path.curve, scale)
+                .into_iter()
+                .map(MeniscusElement::Shader),
+        );
+    }
+    out
+}
+
+/// The scene's backdrop for the frosted glass.
+pub fn scene_backdrop(
+    renderer: &mut GlesRenderer,
+    shaders: &DropShaders,
+    windows: &[FakeWindow],
+    links: &Links,
+    page: Size,
+) -> Result<Backdrop, Box<dyn std::error::Error>> {
+    let small = scene_page_elements(shaders, windows, links, page, BACKDROP_DENSITY);
+    Backdrop::draw(renderer, None, &small, page, BACKDROP_DENSITY)
+}
+
+pub fn scene_elements(
+    shaders: &DropShaders,
+    windows: &[FakeWindow],
+    links: &Links,
+    page: Size,
+    scale: f64,
+    backdrop: &Backdrop,
+) -> Vec<MeniscusElement> {
+    let model = scene_page(windows, links, page);
+    let mut out = Vec::new();
+    for id in model.beads() {
+        if let Some(at) = model.bead_position(id) {
+            out.push(MeniscusElement::Shader(shaders.bead(at, 1.0, scale)));
+            out.push(MeniscusElement::Frost(
+                shaders.bead_frost(backdrop, at, 1.0, scale),
+            ));
+        }
+    }
+    let moving = links
+        .motion
+        .map(|(i, kind)| (WindowId(i as u64 + 1), Motion::new(kind, 0)));
     for id in model.windows_bottom_to_top().into_iter().rev() {
         let (Some(drop), Some(w)) = (model.drop(id), windows.get(id.0 as usize - 1)) else {
             continue;
         };
         let look = match moving {
-            Some((m, motion)) if m == id => {
-                rings.extend(motion.rings(drop, page, links.at));
-                motion.look(drop, page, links.at)
-            }
+            Some((m, motion)) if m == id => motion.look(drop, page, links.at),
             _ => Look::at_rest(drop),
         };
         let (shown, water) = (look.drop, look.water as f32);
@@ -308,18 +383,11 @@ pub fn scene_elements(
         out.push(MeniscusElement::Shader(
             shaders.under(&shown, page, scale, water),
         ));
+        out.push(MeniscusElement::Frost(
+            shaders.drop_frost(backdrop, &shown, page, scale, water),
+        ));
     }
-    for ring in &rings {
-        out.push(MeniscusElement::Shader(shaders.ripple(ring, scale)));
-    }
-    for path in model.wire_paths() {
-        out.extend(
-            shaders
-                .wire(&path.curve, scale)
-                .into_iter()
-                .map(MeniscusElement::Shader),
-        );
-    }
+    out.extend(scene_page_elements(shaders, windows, links, page, scale));
     out
 }
 
@@ -392,7 +460,10 @@ pub fn render_windows(
     if links.ring.is_none() {
         elements.push(MeniscusElement::Shader(shaders.resting_ring(page.h, scale)));
     }
-    elements.extend(scene_elements(&shaders, windows, links, page, scale));
+    let backdrop = scene_backdrop(&mut renderer, &shaders, windows, links, page)?;
+    elements.extend(scene_elements(
+        &shaders, windows, links, page, scale, &backdrop,
+    ));
     let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
     let mut fb = renderer.bind(&mut texture)?;
     let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, PAGE)?;
@@ -426,7 +497,8 @@ pub fn bench(
     let mut times = Vec::with_capacity(frames);
     for _ in 0..frames.max(1) {
         // New elements each frame, so every frame is drawn in full.
-        let elements = scene_elements(&shaders, &windows, &links, page, scale);
+        let backdrop = scene_backdrop(&mut renderer, &shaders, &windows, &links, page)?;
+        let elements = scene_elements(&shaders, &windows, &links, page, scale, &backdrop);
         let mut damage = OutputDamageTracker::new(px, scale, Transform::Normal);
         let start = Instant::now();
         let mut fb = renderer.bind(&mut texture)?;
@@ -482,7 +554,7 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!(socket = ?name, "apps can connect with WAYLAND_DISPLAY set to this");
     }
     if !args.startup.is_empty() {
-        state.spawn(&args.startup);
+        let _ = state.spawn(&args.startup);
     }
 
     let mut texture: GlesTexture = renderer

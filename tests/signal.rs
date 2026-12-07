@@ -700,3 +700,85 @@ fn alt_arrows_move_focus_to_the_nearest_drop_that_way() {
     assert_eq!(snap.page.windows_bottom_to_top().last(), Some(&A), "raised");
     assert_eq!(snap.keyboard_focus, Some(A));
 }
+
+// ---- The wheel and Shift+Mod wires ----
+
+const KEY_LEFTSHIFT: u32 = 42 + 8;
+
+/// Shift+Alt+drag from `from` to `to`.
+fn shift_alt_drag(meniscus: &Headless, from: Point, to: Point) {
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.key(KEY_LEFTSHIFT, true);
+    drag(meniscus, from, to);
+    meniscus.key(KEY_LEFTSHIFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+}
+
+/// A point on the wheel, in the page's bottom-left corner.
+fn wheel(snap: &Snapshot) -> Point {
+    Point::new(10.0, snap.page.size().h - 10.0)
+}
+
+#[test]
+fn shift_alt_drag_from_inside_a_drop_draws_a_wire() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    // From the middle of A's app, not its water.
+    let a = snap.page.drop(A).unwrap().centre;
+    let b = snap.page.drop(B).unwrap().centre;
+    shift_alt_drag(&meniscus, a, b);
+    let snap = meniscus.snapshot();
+    assert_eq!(wires(&snap), vec![(A, B, WireKind::Manual)]);
+    assert_eq!(snap.page.drop(A).unwrap().centre, a, "A didn't move");
+    client.roundtrip();
+    assert!(client.state.buttons.is_empty(), "apps saw no clicks");
+}
+
+#[test]
+fn drops_wire_to_the_wheel_and_one_shortcut_there_moves_them_all() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let snap = two_apart(&meniscus, &mut client);
+    let (a, b) = (
+        snap.page.drop(A).unwrap().centre,
+        snap.page.drop(B).unwrap().centre,
+    );
+    // A to the wheel, and the wheel to B.
+    shift_alt_drag(&meniscus, a, wheel(&snap));
+    shift_alt_drag(&meniscus, wheel(&snap), b);
+    let snap = meniscus.snapshot();
+    assert_eq!(
+        wires(&snap),
+        vec![
+            (WindowId::WHEEL, A, WireKind::Manual),
+            (WindowId::WHEEL, B, WireKind::Manual)
+        ]
+    );
+    assert!(snap.ring.is_none(), "wiring doesn't open the ring");
+
+    // Alt+M with the pointer on the wheel puts both away...
+    let w = wheel(&snap);
+    meniscus.pointer_motion(w.x, w.y);
+    alt_m(&meniscus);
+    let snap = eventually(&meniscus, |s| s.page.is_away(A) && s.page.is_away(B));
+    for id in [A, B] {
+        let bead = snap.page.bead_position(id).unwrap();
+        assert!(
+            bead.x < 200.0 && bead.y > snap.page.size().h - 200.0,
+            "by the wheel"
+        );
+    }
+    // ...and again brings both back where they were.
+    alt_m(&meniscus);
+    let snap = eventually(&meniscus, |s| !s.page.is_away(A) && !s.page.is_away(B));
+    assert_eq!(snap.page.drop(A).unwrap().centre, a);
+    assert_eq!(snap.page.drop(B).unwrap().centre, b);
+
+    // Off the wheel, Alt+M is for the focused drop only.
+    meniscus.pointer_motion(b.x, b.y);
+    alt_m(&meniscus);
+    let focused = snap.page.focused().unwrap();
+    let snap = eventually(&meniscus, |s| s.page.is_away(focused));
+    assert_eq!(snap.page.beads().len(), 1);
+}

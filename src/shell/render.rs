@@ -20,9 +20,9 @@ use smithay::{
 
 use super::{
     MeniscusState,
-    drops::{ClippedSurface, DropShaders, MeniscusElement},
+    drops::{BACKDROP_DENSITY, Backdrop, ClippedSurface, DropShaders, MeniscusElement},
 };
-use crate::model::{Drop, Point, Size, motion::Look};
+use crate::model::{Drop, Point, Size, WindowId, motion::Look};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art).
 pub const PAGE: Color32F = Color32F::new(
@@ -44,9 +44,21 @@ fn physical(
 /// A drop's shader elements, reused while the drop doesn't change so the
 /// damage tracker knows nothing needs redrawing.
 pub(crate) struct CachedDrop {
-    key: (Drop, Size, u64, u64),
+    key: (Drop, Size, u64, u64, u64),
     under: PixelShaderElement,
     over: PixelShaderElement,
+    frost: Option<super::drops::Frost>,
+}
+
+/// What a backdrop was drawn from: the page's size and the (id, commit) of
+/// each thing on it.
+#[derive(PartialEq)]
+pub(crate) struct BackdropKey {
+    size: (u64, u64),
+    parts: Vec<(
+        smithay::backend::renderer::element::Id,
+        smithay::backend::renderer::utils::CommitCounter,
+    )>,
 }
 
 /// A wire's pieces, reused while the wire doesn't move: (curve on its
@@ -163,6 +175,168 @@ impl MeniscusState {
             .collect()
     }
 
+    /// What lies on monitor `name`'s page under every drop, topmost first:
+    /// spreading rings, wires, and layers under the drops. `cache` reuses
+    /// wires that haven't moved (only at the screen's own scale).
+    fn page_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: &DropShaders,
+        name: &str,
+        scale: f64,
+        cache: bool,
+    ) -> Vec<MeniscusElement> {
+        let mut elements = Vec::new();
+        let Some(origin) = self
+            .desk
+            .monitors()
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| m.origin)
+        else {
+            return elements;
+        };
+        let first = name == self.output.name();
+        let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
+        let shift = |c: &crate::model::Curve| crate::model::Curve {
+            from: at(c.from),
+            control: at(c.control),
+            to: at(c.to),
+        };
+        let now = self.motion_now();
+        for (id, motion) in &self.motions {
+            if let (Some(drop), Some(page)) = (self.desk.drop(*id), self.desk.size_of(*id)) {
+                for mut ring in motion.rings(drop, page, now) {
+                    ring.centre = at(ring.centre);
+                    elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
+                }
+            }
+        }
+        for ghost in &self.ghosts {
+            for mut ring in ghost.motion.rings(ghost.drop, ghost.page, now) {
+                ring.centre = at(ring.centre);
+                elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
+            }
+        }
+        let paths = self.desk.wire_paths();
+        if cache {
+            self.wire_cache
+                .retain(|k, _| k.1 != name || paths.iter().any(|p| (p.a, p.b) == k.0));
+        }
+        for mut path in paths {
+            // A bead that hasn't appeared yet has no wire yet either; one
+            // on its way out pulls its wire along behind it.
+            let mut hidden = false;
+            for (end, other) in [(path.a, path.b), (path.b, path.a)] {
+                if !self.desk.is_away(end) {
+                    continue;
+                }
+                match self.bead_shown_at(end) {
+                    None => hidden = true,
+                    Some(p) if Some(p) != self.desk.bead_position(end) => {
+                        if let Some(d) = self.desk.drop(other) {
+                            path.curve = crate::model::Curve::hanging(d.centre, p);
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            if hidden {
+                continue;
+            }
+            // A bead still running along its wire to a new drop draws the
+            // wire behind it as it goes.
+            for (end, from_a) in [(path.b, true), (path.a, false)] {
+                if let Some(t) = self.motions.get(&end).and_then(|m| m.wire_reach(now)) {
+                    path.curve = if from_a {
+                        path.curve.piece(0.0, t)
+                    } else {
+                        path.curve.piece(1.0 - t, 1.0)
+                    };
+                }
+            }
+            let curve = shift(&path.curve);
+            let pieces = if cache {
+                let key = (curve, scale.to_bits());
+                let slot = ((path.a, path.b), name.to_string());
+                match self.wire_cache.get(&slot) {
+                    Some((k, e)) if *k == key => e.clone(),
+                    _ => {
+                        let e = shaders.wire(&curve, scale);
+                        self.wire_cache.insert(slot, (key, e.clone()));
+                        e
+                    }
+                }
+            } else {
+                shaders.wire(&curve, scale)
+            };
+            elements.extend(pieces.into_iter().map(MeniscusElement::Shader));
+        }
+        // A wire being drawn by hand runs from its drop to the pointer.
+        if let Some((id, from)) = self
+            .input
+            .wiring
+            .and_then(|id| Some((id, self.desk.anchor(id)?)))
+        {
+            let p = at(Point::new(self.input.pointer.x, self.input.pointer.y));
+            let curve = if id == WindowId::WHEEL {
+                crate::model::Curve::swept(at(from), p)
+            } else {
+                crate::model::Curve::hanging(at(from), p)
+            };
+            elements.extend(
+                shaders
+                    .wire(&curve, scale)
+                    .into_iter()
+                    .map(MeniscusElement::Shader),
+            );
+        }
+        // Layers under the drops, on the first monitor's page itself.
+        if first {
+            let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
+            elements.extend(below);
+        }
+        elements
+    }
+
+    /// Monitor `name`'s backdrop for the frosted glass, drawn again only
+    /// when what lies on its page (`page_elements`, at the screen's scale)
+    /// has changed. None if it can't be drawn: drops then have no frost.
+    fn backdrop(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: &DropShaders,
+        name: &str,
+        size: Size,
+        page_elements: &[MeniscusElement],
+    ) -> Option<Backdrop> {
+        use smithay::backend::renderer::element::Element;
+        let key = BackdropKey {
+            size: (size.w.to_bits(), size.h.to_bits()),
+            parts: page_elements
+                .iter()
+                .map(|e| (e.id().clone(), e.current_commit()))
+                .collect(),
+        };
+        if let Some((k, b)) = self.backdrops.get(name)
+            && *k == key
+        {
+            return Some(b.clone());
+        }
+        let small = self.page_elements(renderer, shaders, name, BACKDROP_DENSITY, false);
+        let reuse = self.backdrops.remove(name).map(|(_, b)| b);
+        match Backdrop::draw(renderer, reuse, &small, size, BACKDROP_DENSITY) {
+            Ok(b) => {
+                self.backdrops.insert(name.to_string(), (key, b.clone()));
+                Some(b)
+            }
+            Err(err) => {
+                tracing::warn!(%err, "could not draw the backdrop; drops have no frost");
+                None
+            }
+        }
+    }
+
     /// Everything to draw on the first monitor, topmost first.
     pub fn render_elements(
         &mut self,
@@ -200,12 +374,19 @@ impl MeniscusState {
         let first = name == self.output.name();
         let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
         let on = |d: Drop| Drop::new(at(d.centre), d.content);
-        let shift = |c: &crate::model::Curve| crate::model::Curve {
-            from: at(c.from),
-            control: at(c.control),
-            to: at(c.to),
-        };
         let now = self.motion_now();
+        // The page under every drop (wires, ripples, wallpaper layers), and
+        // the same drawn small for the frosted glass to blur.
+        let page_elements = match &shaders {
+            Some(shaders) => self.page_elements(renderer, shaders, name, scale, true),
+            None => Vec::new(),
+        };
+        let backdrop = match &shaders {
+            Some(shaders) if !self.is_locked() => {
+                self.backdrop(renderer, shaders, name, size, &page_elements)
+            }
+            _ => None,
+        };
         // The pointer (when meniscus draws it) is above everything, locked or not.
         let mut elements = self.cursor_elements(renderer, scale, origin);
         // Locked: the lock screen over black, and nothing else at all.
@@ -282,6 +463,11 @@ impl MeniscusState {
                     elements.push(MeniscusElement::Shader(
                         shaders.under(&shown, ghost.page, scale, water),
                     ));
+                    if let Some(backdrop) = &backdrop {
+                        elements.push(MeniscusElement::Frost(
+                            shaders.drop_frost(backdrop, &shown, ghost.page, scale, water),
+                        ));
+                    }
                 }
             }
         }
@@ -292,6 +478,14 @@ impl MeniscusState {
                 // way out of its drop while appearing.
                 if let Some(p) = self.bead_shown_at(id) {
                     elements.push(MeniscusElement::Shader(shaders.bead(at(p), 1.0, scale)));
+                    if let Some(backdrop) = &backdrop {
+                        elements.push(MeniscusElement::Frost(shaders.bead_frost(
+                            backdrop,
+                            at(p),
+                            1.0,
+                            scale,
+                        )));
+                    }
                 }
             }
         }
@@ -316,23 +510,34 @@ impl MeniscusState {
                 .unwrap_or(Look::at_rest(drop));
             let shown = on(look.drop);
             let cached = shaders.as_ref().map(|shaders| {
-                let key = (shown, page, scale.to_bits(), look.water.to_bits());
+                let generation = backdrop.as_ref().map_or(0, |b| b.generation);
+                let key = (
+                    shown,
+                    page,
+                    scale.to_bits(),
+                    look.water.to_bits(),
+                    generation,
+                );
                 let slot = (id, name.to_string());
                 match self.drop_cache.get(&slot) {
-                    Some(c) if c.key == key => (c.under.clone(), c.over.clone()),
+                    Some(c) if c.key == key => (c.under.clone(), c.over.clone(), c.frost.clone()),
                     _ => {
                         let water = look.water as f32;
                         let under = shaders.under(&shown, page, scale, water);
                         let over = shaders.over(&shown, page, scale, water);
+                        let frost = backdrop
+                            .as_ref()
+                            .map(|b| shaders.drop_frost(b, &shown, page, scale, water));
                         self.drop_cache.insert(
                             slot,
                             CachedDrop {
                                 key,
                                 under: under.clone(),
                                 over: over.clone(),
+                                frost: frost.clone(),
                             },
                         );
-                        (under, over)
+                        (under, over, frost)
                     }
                 }
             });
@@ -362,7 +567,7 @@ impl MeniscusState {
                     elements.extend(popups.into_iter().map(MeniscusElement::Popup));
                 }
             }
-            if let Some((_, over)) = &cached {
+            if let Some((_, over, _)) = &cached {
                 elements.push(MeniscusElement::Shader(over.clone()));
             }
             elements.extend(self.app_elements(
@@ -376,80 +581,14 @@ impl MeniscusState {
                 page,
                 scale,
             ));
-            if let Some((under, _)) = cached {
+            if let Some((under, _, frost)) = cached {
                 elements.push(MeniscusElement::Shader(under));
+                if let Some(frost) = frost {
+                    elements.push(MeniscusElement::Frost(frost));
+                }
             }
         }
-        // Wires and spreading rings lie on the page, under every drop.
-        if let Some(shaders) = &shaders {
-            for (id, motion) in &self.motions {
-                if let (Some(drop), Some(page)) = (self.desk.drop(*id), self.desk.size_of(*id)) {
-                    for mut ring in motion.rings(drop, page, now) {
-                        ring.centre = at(ring.centre);
-                        elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
-                    }
-                }
-            }
-            for ghost in &self.ghosts {
-                for mut ring in ghost.motion.rings(ghost.drop, ghost.page, now) {
-                    ring.centre = at(ring.centre);
-                    elements.push(MeniscusElement::Shader(shaders.ripple(&ring, scale)));
-                }
-            }
-            let paths = self.desk.wire_paths();
-            self.wire_cache
-                .retain(|k, _| k.1 != name || paths.iter().any(|p| (p.a, p.b) == k.0));
-            for mut path in paths {
-                // A bead that hasn't appeared yet has no wire yet either; one
-                // on its way out pulls its wire along behind it.
-                let mut hidden = false;
-                for (end, other) in [(path.a, path.b), (path.b, path.a)] {
-                    if !self.desk.is_away(end) {
-                        continue;
-                    }
-                    match self.bead_shown_at(end) {
-                        None => hidden = true,
-                        Some(p) if Some(p) != self.desk.bead_position(end) => {
-                            if let Some(d) = self.desk.drop(other) {
-                                path.curve = crate::model::Curve::hanging(d.centre, p);
-                            }
-                        }
-                        Some(_) => {}
-                    }
-                }
-                if hidden {
-                    continue;
-                }
-                let curve = shift(&path.curve);
-                let key = (curve, scale.to_bits());
-                let slot = ((path.a, path.b), name.to_string());
-                let pieces = match self.wire_cache.get(&slot) {
-                    Some((k, e)) if *k == key => e.clone(),
-                    _ => {
-                        let e = shaders.wire(&curve, scale);
-                        self.wire_cache.insert(slot, (key, e.clone()));
-                        e
-                    }
-                };
-                elements.extend(pieces.into_iter().map(MeniscusElement::Shader));
-            }
-            // A wire being drawn by hand runs from its drop to the pointer.
-            if let Some(from) = self.input.wiring.and_then(|id| self.desk.drop(id)) {
-                let p = self.input.pointer;
-                let curve = crate::model::Curve::hanging(at(from.centre), at(Point::new(p.x, p.y)));
-                elements.extend(
-                    shaders
-                        .wire(&curve, scale)
-                        .into_iter()
-                        .map(MeniscusElement::Shader),
-                );
-            }
-        }
-        // Layers under the drops, on the first monitor's page itself.
-        if first {
-            let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
-            elements.extend(below);
-        }
+        elements.extend(page_elements);
         elements
     }
 

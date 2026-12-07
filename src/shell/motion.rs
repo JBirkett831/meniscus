@@ -82,6 +82,27 @@ impl MeniscusState {
         }
     }
 
+    /// `id` was just opened from the wheel: unless it already moves, a bead
+    /// runs out of the wheel along their wire and swells into the drop.
+    pub(crate) fn start_launch(&mut self, id: WindowId) {
+        let Some(from) = self.desk.wheel_point() else {
+            return;
+        };
+        if !self.motion_enabled {
+            return;
+        }
+        let now = self.motion_now();
+        let fresh = match self.motions.get(&id) {
+            None => self.just_shown.contains(&id),
+            Some(m) => m.kind == MotionKind::Fall && m.elapsed(now) < BECOMES_TRAVEL,
+        };
+        if fresh {
+            self.motions
+                .insert(id, Motion::new(MotionKind::Launch { from }, now));
+            self.needs_redraw = true;
+        }
+    }
+
     /// A window is leaving the page: its drop plays Close as a ghost.
     pub(crate) fn start_close(&mut self, id: WindowId) {
         self.motions.remove(&id);

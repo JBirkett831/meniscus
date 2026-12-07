@@ -13,8 +13,8 @@ use smithay::{
             utils::RescaleRenderElement,
         },
         gles::{
-            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, Uniform,
-            UniformName, UniformType, UniformValue, element::PixelShaderElement,
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+            Uniform, UniformName, UniformType, UniformValue, element::PixelShaderElement,
         },
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
@@ -54,6 +54,8 @@ smithay::backend::renderer::element::render_elements! {
     /// Text (the half-ring's names).
     Text=smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>,
     Shader=PixelShaderElement,
+    /// Frosted glass: the page blurred under a drop's ring or a bead.
+    Frost=Frost,
 }
 
 /// The compiled drop shaders. Cheap to clone.
@@ -67,6 +69,7 @@ pub struct DropShaders {
     bead: GlesPixelProgram,
     ring: GlesPixelProgram,
     ripple: GlesPixelProgram,
+    frost: GlesTexProgram,
 }
 
 const COMMON: &str = include_str!("shaders/common.glsl");
@@ -159,6 +162,18 @@ impl DropShaders {
                 UniformName::new("px", UniformType::_1f),
             ],
         )?;
+        let frost = renderer.compile_custom_texture_shader(
+            include_str!("shaders/frost.frag"),
+            &[
+                UniformName::new("page", UniformType::_2f),
+                UniformName::new("centre", UniformType::_2f),
+                UniformName::new("outline", UniformType::_2f),
+                UniformName::new("hole", UniformType::_2f),
+                UniformName::new("n", UniformType::_1f),
+                UniformName::new("blur", UniformType::_1f),
+                UniformName::new("px", UniformType::_1f),
+            ],
+        )?;
         let shaders = DropShaders {
             water,
             highlight,
@@ -168,6 +183,7 @@ impl DropShaders {
             bead,
             ring,
             ripple,
+            frost,
         };
         renderer
             .egl_context()
@@ -370,6 +386,100 @@ impl DropShaders {
         )
     }
 
+    /// The frosted glass in a drop's water ring: the page under it, blurred.
+    pub fn drop_frost(
+        &self,
+        backdrop: &Backdrop,
+        drop: &Drop,
+        page: Size,
+        scale: f64,
+        alpha: f32,
+    ) -> Frost {
+        let outline = drop.outline_half(page);
+        let inner = drop.inner_half(page);
+        // Clear under the app, except where its edge fades into the water.
+        let feather = drop.ring() * FEATHER;
+        let hole = ((inner.w - feather).max(0.0), (inner.h - feather).max(0.0));
+        let blur = FROST_BLUR.min(drop.ring() * 1.5).max(2.0);
+        self.frost_at(
+            backdrop,
+            drop.centre,
+            (outline.w, outline.h),
+            hole,
+            drop.exponent(page),
+            blur,
+            scale,
+            alpha,
+        )
+    }
+
+    /// The frosted glass of a bead centred on `at`, `size` times its usual
+    /// size (matches `bead`).
+    pub fn bead_frost(
+        &self,
+        backdrop: &Backdrop,
+        at: crate::model::Point,
+        size: f64,
+        scale: f64,
+    ) -> Frost {
+        let r = (crate::model::BEAD_SIZE / 2.0 * size).max(0.01);
+        self.frost_at(
+            backdrop,
+            at,
+            (r, r),
+            (0.0, 0.0),
+            2.0,
+            FROST_BLUR.min(r).max(2.0),
+            scale,
+            1.0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frost_at(
+        &self,
+        backdrop: &Backdrop,
+        centre: crate::model::Point,
+        outline: (f64, f64),
+        hole: (f64, f64),
+        n: f64,
+        blur: f64,
+        scale: f64,
+        alpha: f32,
+    ) -> Frost {
+        let x0 = (centre.x - outline.0 - 1.0).floor();
+        let y0 = (centre.y - outline.1 - 1.0).floor();
+        let x1 = (centre.x + outline.0 + 1.0).ceil();
+        let y1 = (centre.y + outline.1 + 1.0).ceil();
+        let area = Rectangle::new(
+            (x0 as i32, y0 as i32).into(),
+            ((x1 - x0) as i32, (y1 - y0) as i32).into(),
+        );
+        let size = backdrop.texture.size();
+        let page = (
+            size.w as f64 / backdrop.density,
+            size.h as f64 / backdrop.density,
+        );
+        Frost {
+            id: Id::new(),
+            commit: CommitCounter::from(backdrop.generation as usize),
+            texture: backdrop.texture.clone(),
+            program: self.frost.clone(),
+            area,
+            density: backdrop.density,
+            alpha,
+            uniforms: vec![
+                Uniform::new("page", (page.0 as f32, page.1 as f32)),
+                Uniform::new("centre", (centre.x as f32, centre.y as f32)),
+                Uniform::new("outline", (outline.0 as f32, outline.1 as f32)),
+                Uniform::new("hole", (hole.0 as f32, hole.1 as f32)),
+                Uniform::new("n", n as f32),
+                Uniform::new("blur", blur as f32),
+                Uniform::new("px", (1.0 / scale) as f32),
+            ],
+        }
+    }
+
     /// Clip an app surface to its drop.
     pub fn clip(
         &self,
@@ -379,6 +489,123 @@ impl DropShaders {
         scale: f64,
     ) -> ClippedSurface {
         ClippedSurface::new(surface, Some(self.clip.clone()), drop, page, scale)
+    }
+}
+
+/// How far the frosted glass blurs the page under it (logical px).
+const FROST_BLUR: f64 = 12.0;
+/// Backdrop texture px per logical px: small, since it is only ever blurred.
+pub const BACKDROP_DENSITY: f64 = 0.5;
+
+/// The page under the drops (its wallpaper layers, wires and ripples) drawn
+/// small into a texture, for the frosted glass to blur.
+#[derive(Debug, Clone)]
+pub struct Backdrop {
+    pub texture: GlesTexture,
+    /// Texture px per logical px.
+    pub density: f64,
+    /// Goes up every time the texture is drawn again.
+    pub generation: u64,
+}
+
+impl Backdrop {
+    /// Draw `elements` (made at `density`) on a page of `page` logical px,
+    /// into `reuse` when it is the right size.
+    pub fn draw(
+        renderer: &mut GlesRenderer,
+        reuse: Option<Backdrop>,
+        elements: &[MeniscusElement],
+        page: Size,
+        density: f64,
+    ) -> Result<Backdrop, Box<dyn std::error::Error>> {
+        use smithay::backend::{
+            allocator::Fourcc,
+            renderer::{Bind, Offscreen, damage::OutputDamageTracker},
+        };
+        let size = smithay::utils::Size::<i32, Buffer>::from((
+            (page.w * density).ceil().max(1.0) as i32,
+            (page.h * density).ceil().max(1.0) as i32,
+        ));
+        let (mut texture, generation) = match reuse {
+            Some(b) if b.texture.size() == size && b.density == density => {
+                (b.texture, b.generation + 1)
+            }
+            other => (
+                renderer.create_buffer(Fourcc::Abgr8888, size)?,
+                other.map_or(1, |b| b.generation + 1),
+            ),
+        };
+        {
+            let mut fb = renderer.bind(&mut texture)?;
+            let mut damage = OutputDamageTracker::new((size.w, size.h), density, Transform::Normal);
+            damage
+                .render_output(renderer, &mut fb, 0, elements, super::render::PAGE)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(Backdrop {
+            texture,
+            density,
+            generation,
+        })
+    }
+}
+
+/// Frosted glass: part of the backdrop drawn blurred through a shape.
+#[derive(Debug, Clone)]
+pub struct Frost {
+    id: Id,
+    commit: CommitCounter,
+    texture: GlesTexture,
+    program: GlesTexProgram,
+    /// Logical rectangle on the page.
+    area: Rectangle<i32, Logical>,
+    density: f64,
+    alpha: f32,
+    uniforms: Vec<Uniform<'static>>,
+}
+
+impl Element for Frost {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.commit
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        let d = self.density;
+        Rectangle::new(
+            (self.area.loc.x as f64 * d, self.area.loc.y as f64 * d).into(),
+            (self.area.size.w as f64 * d, self.area.size.h as f64 * d).into(),
+        )
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.area.to_physical_precise_round(scale)
+    }
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+}
+
+impl RenderElement<GlesRenderer> for Frost {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        frame.render_texture_from_to(
+            &self.texture,
+            src,
+            dst,
+            damage,
+            &[],
+            Transform::Normal,
+            self.alpha,
+            Some(&self.program),
+            &self.uniforms,
+        )
     }
 }
 

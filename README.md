@@ -44,11 +44,14 @@ Super key for itself:
 | Alt + left-drag | Move a drop |
 | Alt + scroll, or scroll on the water ring | Resize a drop |
 | Drag from a drop's water ring to another drop | Draw a wire |
+| Alt+Shift + drag from anywhere in a drop (or from the corner) to another drop (or the corner) | Draw a wire (to the corner: the drop hangs from the half-ring) |
+| Alt+M, Alt+Q or Alt+F with the pointer on the bottom-left corner | Do it to every drop wired to the half-ring at once (Alt+M again brings them all back) |
 | Alt + click on a wire | Cut it |
 | Alt+Shift+E | Quit meniscus |
 
 Apps that open other apps are wired to them automatically, and so are dialogs
-to their windows. Each app's drop opens where it was last time (kept in
+to their windows. Apps opened from the half-ring hang from it: each arrives as
+a bead running out of the corner along its wire. Each app's drop opens where it was last time (kept in
 `~/.local/state/meniscus/drops`).
 
 ## Run on the real screen (testing)

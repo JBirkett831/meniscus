@@ -95,7 +95,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         state.start_session(true);
     }
     if !args.startup.is_empty() {
-        state.spawn(&args.startup);
+        let _ = state.spawn(&args.startup);
     }
 
     while state.running {

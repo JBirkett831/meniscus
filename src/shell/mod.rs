@@ -119,6 +119,11 @@ pub struct MeniscusState {
     pub(crate) drop_cache: HashMap<(WindowId, String), render::CachedDrop>,
     /// Wire elements, reused while a wire doesn't move.
     pub(crate) wire_cache: HashMap<((WindowId, WindowId), String), render::CachedWire>,
+    /// Apps started from the wheel whose window hasn't shown yet: process id
+    /// and when.
+    pub(crate) wheel_launches: Vec<(u32, std::time::Instant)>,
+    /// Each monitor's backdrop for the frosted glass, and what it was drawn from.
+    pub(crate) backdrops: HashMap<String, (render::BackdropKey, drops::Backdrop)>,
 
     pub(crate) input: input::InputState,
     /// Activations waiting for their target window to appear.
@@ -262,6 +267,8 @@ impl MeniscusState {
             requested: HashMap::new(),
             drop_cache: HashMap::new(),
             wire_cache: HashMap::new(),
+            backdrops: HashMap::new(),
+            wheel_launches: Vec::new(),
             input: input::InputState::default(),
             pending_links: Vec::new(),
             launcher: None,
@@ -385,6 +392,7 @@ impl MeniscusState {
         self.dh.remove_global::<Self>(global);
         self.drop_cache.retain(|k, _| k.1 != name);
         self.wire_cache.retain(|k, _| k.1 != name);
+        self.backdrops.remove(name);
         self.lock_surfaces_retain();
         self.layout_monitors();
         self.sync_focus();

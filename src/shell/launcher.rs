@@ -191,6 +191,10 @@ mod keysym {
     pub const PAGE_DOWN: u32 = 0xff56;
 }
 
+/// A window that shows this long after a launch from the wheel may still be
+/// that launch's (apps can be slow to start).
+pub const WHEEL_LAUNCH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Longest filter kept (characters).
 const MAX_FILTER: usize = 64;
 
@@ -235,7 +239,15 @@ impl MeniscusState {
         };
         tracing::info!(app = app.name, "launching");
         self.close_ring();
-        self.spawn(&app.argv);
+        // Its window will hang from the wheel (see `link_to_wheel`).
+        if let Some(pid) = self.spawn(&app.argv) {
+            self.wheel_launches
+                .retain(|(_, at)| at.elapsed() < WHEEL_LAUNCH_WAIT);
+            if self.wheel_launches.len() >= 16 {
+                self.wheel_launches.remove(0);
+            }
+            self.wheel_launches.push((pid, std::time::Instant::now()));
+        }
     }
 
     /// A key while the ring is open.

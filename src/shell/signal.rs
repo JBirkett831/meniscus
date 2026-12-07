@@ -81,7 +81,47 @@ impl MeniscusState {
             self.link_and_focus(source, id, WireKind::Opened);
         }
         self.link_parent(id);
+        self.link_to_wheel(id);
         self.link_by_ancestry(id);
+    }
+
+    /// A new window from an app started on the wheel hangs from the wheel,
+    /// and arrives as a bead running out along that wire. It is the
+    /// launch's if its process (or a parent of it) is the one started;
+    /// failing that, a window with no other wire takes the oldest launch
+    /// still waiting (apps like Firefox hand the window to a process that
+    /// was already running).
+    pub(crate) fn link_to_wheel(&mut self, id: WindowId) {
+        use super::launcher::WHEEL_LAUNCH_WAIT;
+        self.wheel_launches
+            .retain(|(_, at)| at.elapsed() < WHEEL_LAUNCH_WAIT);
+        if self.wheel_launches.is_empty() {
+            return;
+        }
+        let pid = self.window_pid(id);
+        let by_pid = pid.and_then(|pid| {
+            let mut current = pid;
+            for _ in 0..MAX_ANCESTORS {
+                if let Some(i) = self.wheel_launches.iter().position(|(p, _)| *p == current) {
+                    return Some(i);
+                }
+                current = parent_pid(current)?;
+                if current <= 1 {
+                    return None;
+                }
+            }
+            None
+        });
+        let pick = by_pid.or_else(|| self.desk.partners(id).is_empty().then_some(0));
+        let Some(i) = pick else {
+            return;
+        };
+        self.wheel_launches.remove(i);
+        if self.desk.link(WindowId::WHEEL, id, WireKind::Opened) {
+            tracing::info!(?id, "opened from the wheel");
+            self.start_launch(id);
+            self.needs_redraw = true;
+        }
     }
 
     /// Wire a window to the window it names as its parent.

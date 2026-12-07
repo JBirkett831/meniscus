@@ -20,6 +20,13 @@ pub use signal::{Curve, Signal, Wire, WireKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
+impl WindowId {
+    /// The half-ring launcher in the bottom-left corner of the first page:
+    /// apps opened from it, and drops wired to it by hand, hang from it on
+    /// wires. Never a real window (the shell numbers those from 1).
+    pub const WHEEL: WindowId = WindowId(0);
+}
+
 /// New drops keep at least this much page between their outline's box and
 /// any other drop's (and the page edge).
 pub const PLACE_GAP: f64 = 24.0;
@@ -44,6 +51,10 @@ pub const BEAD_SPACING: f64 = 24.0;
 pub const BEAD_MARGIN: f64 = 24.0;
 /// A wired bead sits at least this far out from its partner's rim.
 pub const BEAD_MIN_OUT: f64 = 40.0;
+/// A bead hanging from the wheel sits this far out from the page corner,
+/// and at least this far (px along the arc) from the next one.
+pub const WHEEL_BEAD_OUT: f64 = 84.0;
+pub const WHEEL_BEAD_SPACING: f64 = 22.0;
 /// A drop opened by another lands this far beside it (between rims).
 pub const BESIDE_GAP: f64 = 96.0;
 /// One scroll notch changes a drop's size by this factor.
@@ -322,14 +333,28 @@ impl Page {
     }
 
     fn knows(&self, id: WindowId) -> bool {
-        self.index(id).is_some() || self.is_away(id)
+        id == WindowId::WHEEL || self.index(id).is_some() || self.is_away(id)
     }
 
-    /// Where a window shows on the page: its drop's centre, or its bead.
-    fn anchor(&self, id: WindowId) -> Option<Point> {
+    /// Where the wheel's wires start: the page's bottom-left corner.
+    pub fn wheel_point(&self) -> Point {
+        Point::new(0.0, self.size.h)
+    }
+
+    /// Where a window shows on the page: its drop's centre, or its bead (or
+    /// the wheel's corner).
+    pub fn anchor(&self, id: WindowId) -> Option<Point> {
+        if id == WindowId::WHEEL {
+            return Some(self.wheel_point());
+        }
         self.drop(id)
             .map(|d| d.centre)
             .or_else(|| self.bead_position(id))
+    }
+
+    /// The windows wired to the wheel, oldest wire first.
+    pub fn on_wheel(&self) -> Vec<WindowId> {
+        self.signal.partners(WindowId::WHEEL).collect()
     }
 
     /// The wires to draw. A wire between two beads isn't drawn.
@@ -339,10 +364,21 @@ impl Page {
             .iter()
             .filter(|w| !(self.is_away(w.a) && self.is_away(w.b)))
             .filter_map(|w| {
+                // A wheel's wire sweeps out of its corner; others hang.
+                let (a, b) = if w.b == WindowId::WHEEL {
+                    (w.b, w.a)
+                } else {
+                    (w.a, w.b)
+                };
+                let (from, to) = (self.anchor(a)?, self.anchor(b)?);
                 Some(WirePath {
-                    a: w.a,
-                    b: w.b,
-                    curve: Curve::hanging(self.anchor(w.a)?, self.anchor(w.b)?),
+                    a,
+                    b,
+                    curve: if a == WindowId::WHEEL {
+                        Curve::swept(from, to)
+                    } else {
+                        Curve::hanging(from, to)
+                    },
                 })
             })
             .collect()
@@ -423,15 +459,57 @@ impl Page {
                 (rim.y + uy * out).clamp(r, (self.size.h - r).max(r)),
             ));
         }
+        if let Some(at) = self.wheel_bead_position(id) {
+            return Some(at);
+        }
         let slot = self
             .away
             .iter()
             .filter(|b| !self.signal.partners(b.id).any(|p| self.index(p).is_some()))
+            .filter(|b| !self.signal.linked(b.id, WindowId::WHEEL))
             .position(|b| b.id == id)?;
         Some(Point::new(
             self.size.w - BEAD_MARGIN - slot as f64 * BEAD_SPACING,
             self.size.h - BEAD_MARGIN,
         ))
+    }
+
+    /// A bead with no drop to hang from but wired to the wheel sits on an
+    /// arc around the wheel's corner, toward where its drop was, kept
+    /// `WHEEL_BEAD_SPACING` from its neighbours.
+    fn wheel_bead_position(&self, id: WindowId) -> Option<Point> {
+        let corner = self.wheel_point();
+        // Angle up from the bottom edge toward each wheel bead's drop.
+        let angle = |e: &Entry| {
+            let (dx, dy) = (e.drop.centre.x - corner.x, corner.y - e.drop.centre.y);
+            dy.max(0.0).atan2(dx.max(1e-9))
+        };
+        let mut beads: Vec<(WindowId, f64)> = self
+            .away
+            .iter()
+            .filter(|b| self.signal.linked(b.id, WindowId::WHEEL))
+            .filter(|b| !self.signal.partners(b.id).any(|p| self.index(p).is_some()))
+            .map(|b| (b.id, angle(b)))
+            .collect();
+        if !beads.iter().any(|(b, _)| *b == id) {
+            return None;
+        }
+        beads.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.cmp(&y.0)));
+        let step = WHEEL_BEAD_SPACING / WHEEL_BEAD_OUT;
+        let (low, high) = (8f64.to_radians(), 82f64.to_radians());
+        let mut last = f64::NEG_INFINITY;
+        for (b, a) in &beads {
+            let a = a.max(low).max(last + step);
+            last = a;
+            if *b == id {
+                // Past the top: the row wraps onto a second arc further out.
+                let turns = ((a - low) / (high - low)).floor().max(0.0);
+                let a = low + (a - low) - turns * (high - low);
+                let r = WHEEL_BEAD_OUT + turns * WHEEL_BEAD_SPACING;
+                return Some(Point::new(corner.x + r * a.cos(), corner.y - r * a.sin()));
+            }
+        }
+        None
     }
 
     /// The drop a bead hangs from (the one its bead sits beside), if any.
@@ -1048,6 +1126,95 @@ mod tests {
                 "{} mentions {needle}",
                 path.display()
             );
+        }
+    }
+
+    // ---- The wheel ----
+
+    fn wheel_page() -> Page {
+        let mut page = Page::new(PAGE);
+        page.place(WindowId(1), Drop::new(Point::new(300.0, 300.0), WIN));
+        page.place(WindowId(2), Drop::new(Point::new(700.0, 250.0), WIN));
+        page.place(WindowId(3), Drop::new(Point::new(720.0, 600.0), WIN));
+        page
+    }
+
+    #[test]
+    fn drops_hang_from_the_wheel_on_sweeping_wires() {
+        let mut page = wheel_page();
+        assert!(page.link(WindowId(1), WindowId::WHEEL, WireKind::Manual));
+        assert!(page.link(WindowId::WHEEL, WindowId(2), WireKind::Opened));
+        assert_eq!(page.on_wheel(), vec![WindowId(1), WindowId(2)]);
+        let paths = page.wire_paths();
+        assert_eq!(paths.len(), 2);
+        for p in &paths {
+            // Always drawn from the wheel's corner out to the drop.
+            assert_eq!(p.a, WindowId::WHEEL);
+            assert_eq!(p.curve.from, Point::new(0.0, PAGE.h));
+            assert_eq!(p.curve.to, centre(&page, p.b));
+            // It leaves the corner going up, not sagging off the page.
+            let early = p.curve.at(0.1);
+            assert!(early.y < PAGE.h && early.x < p.curve.to.x * 0.2);
+        }
+        assert!(page.cut(WindowId::WHEEL, WindowId(1)));
+        assert_eq!(page.on_wheel(), vec![WindowId(2)]);
+    }
+
+    #[test]
+    fn beads_of_the_wheel_sit_on_an_arc_round_its_corner_apart() {
+        let mut page = wheel_page();
+        for i in 1..=3 {
+            page.link(WindowId::WHEEL, WindowId(i), WireKind::Manual);
+        }
+        // A bead that also hangs from a drop still on the page stays there.
+        page.link(WindowId(3), WindowId(2), WireKind::Manual);
+        for i in 1..=3 {
+            page.put_away(WindowId(i));
+        }
+        let corner = Point::new(0.0, PAGE.h);
+        let spots: Vec<Point> = (1..=3)
+            .map(|i| page.bead_position(WindowId(i)).unwrap())
+            .collect();
+        for (i, b) in spots.iter().enumerate() {
+            let r = ((b.x - corner.x).powi(2) + (b.y - corner.y).powi(2)).sqrt();
+            assert!(
+                (r - WHEEL_BEAD_OUT).abs() < WHEEL_BEAD_SPACING + 1e-6,
+                "bead {i} at {r} from the corner"
+            );
+            assert!(b.x > 0.0 && b.y < PAGE.h, "on the page");
+            for c in &spots[i + 1..] {
+                let d = ((b.x - c.x).powi(2) + (b.y - c.y).powi(2)).sqrt();
+                assert!(d >= WHEEL_BEAD_SPACING * 0.9, "{d} apart");
+            }
+        }
+        // Each hangs on its wire from the wheel.
+        assert_eq!(page.wire_paths().len(), 3);
+        // Coming back, one drop pulls its partner's bead beside it instead.
+        page.restore(WindowId(2));
+        let b3 = page.bead_position(WindowId(3)).unwrap();
+        let rim = page.drop(WindowId(2)).unwrap();
+        assert!(((b3.x - rim.centre.x).powi(2) + (b3.y - rim.centre.y).powi(2)).sqrt() < 300.0);
+    }
+
+    #[test]
+    fn wheel_beads_crowding_one_way_still_keep_apart() {
+        let mut page = Page::new(PAGE);
+        for i in 1..=12 {
+            page.place(
+                WindowId(i),
+                Drop::new(Point::new(900.0, 700.0), Size::new(20.0, 20.0)),
+            );
+            page.link(WindowId::WHEEL, WindowId(i), WireKind::Manual);
+            page.put_away(WindowId(i));
+        }
+        let spots: Vec<Point> = (1..=12)
+            .map(|i| page.bead_position(WindowId(i)).unwrap())
+            .collect();
+        for (i, b) in spots.iter().enumerate() {
+            for c in &spots[i + 1..] {
+                let d = ((b.x - c.x).powi(2) + (b.y - c.y).powi(2)).sqrt();
+                assert!(d >= WHEEL_BEAD_SPACING * 0.9, "{d} apart");
+            }
         }
     }
 }
