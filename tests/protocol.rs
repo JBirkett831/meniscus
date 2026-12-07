@@ -548,3 +548,47 @@ fn a_new_app_is_offered_a_sensible_size_instead_of_guessing() {
         "the first configure must carry a size"
     );
 }
+
+#[test]
+fn a_resize_keeps_to_its_drop_when_the_pointer_ends_up_over_another() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let a = snap.page.focused().unwrap();
+    let _b = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some_and(|f| f != a));
+    let b = snap.page.focused().unwrap();
+
+    // Put B exactly on top of A (same size), so B's ring covers A's.
+    let ca = snap.page.drop(a).unwrap().centre;
+    let cb = snap.page.drop(b).unwrap().centre;
+    meniscus.pointer_motion(cb.x, cb.y);
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(ca.x, ca.y);
+    meniscus.pointer_button(BTN_LEFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    let snap = meniscus.snapshot();
+    let a_before = snap.page.drop(a).unwrap().content;
+
+    // Shrink B from its ring: B's ring soon leaves the pointer, which is
+    // then over A's ring. The gesture must stay with B.
+    let water = below_content(&snap, b);
+    meniscus.pointer_motion(water.x, water.y);
+    for _ in 0..10 {
+        meniscus.scroll(15.0); // one notch down: shrink
+    }
+    let snap = meniscus.snapshot();
+    assert_eq!(
+        snap.page.drop(a).unwrap().content,
+        a_before,
+        "A must not change"
+    );
+    let b_w = snap.page.drop(b).unwrap().content.w;
+    assert!(
+        (b_w - WIN_W as f64 / 1.08f64.powi(10)).abs() < 0.01,
+        "B: {b_w}"
+    );
+}

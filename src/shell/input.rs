@@ -122,7 +122,14 @@ pub(crate) struct InputState {
     buttons: HashSet<u32>,
     /// Buttons whose press only focused a drop; their release stays hidden too.
     focus_only: HashSet<u32>,
+    /// The drop a scroll is resizing and when it last moved (ms). Until
+    /// the scroll pauses, it keeps resizing that drop, even when the
+    /// shrinking ring leaves the pointer over another one.
+    resizing: Option<(WindowId, u32)>,
 }
+
+/// A pause this long (ms) in scrolling ends a resize.
+const RESIZE_GESTURE_GAP: u32 = 300;
 
 impl MeniscusState {
     pub fn pointer_location(&self) -> Point<f64, Logical> {
@@ -521,6 +528,7 @@ impl MeniscusState {
     /// A pointer button was pressed or released.
     pub fn pointer_button(&mut self, button: u32, pressed: bool, time: u32) {
         self.user_active();
+        self.input.resizing = None;
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -729,6 +737,7 @@ impl MeniscusState {
         self.input.swallowed.clear();
         self.input.drag = None;
         self.input.wiring = None;
+        self.input.resizing = None;
         self.input.focus_only.clear();
         let buttons: Vec<u32> = self.input.buttons.iter().copied().collect();
         for button in buttons {
@@ -753,6 +762,15 @@ impl MeniscusState {
             self.ring_scroll(scroll_notches(&frame));
             return;
         }
+        // A resize under way keeps going on the same drop.
+        if let Some((id, last)) = self.input.resizing
+            && frame.time.wrapping_sub(last) < RESIZE_GESTURE_GAP
+            && self.desk.drop(id).is_some()
+        {
+            self.resize_scroll(id, &frame);
+            return;
+        }
+        self.input.resizing = None;
         if !pointer.is_grabbed()
             && let Some(hit) = self.hit(self.input.pointer)
         {
@@ -765,17 +783,22 @@ impl MeniscusState {
                 || tiny
                 || self.bindings.modifier_held(self.mods());
             if resize {
-                let notches = resize_notches(&frame);
-                if notches != 0.0 {
-                    self.desk.resize_by_notches(hit.id, notches);
-                    self.needs_redraw = true;
-                    self.refresh_pointer_focus(frame.time);
-                }
+                self.resize_scroll(hit.id, &frame);
                 return;
             }
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    fn resize_scroll(&mut self, id: WindowId, frame: &AxisFrame) {
+        self.input.resizing = Some((id, frame.time));
+        let notches = resize_notches(frame);
+        if notches != 0.0 {
+            self.desk.resize_by_notches(id, notches);
+            self.needs_redraw = true;
+            self.refresh_pointer_focus(frame.time);
+        }
     }
 }
 
