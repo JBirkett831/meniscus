@@ -11,6 +11,7 @@ pub mod motion;
 pub mod ring;
 pub mod shape;
 pub mod signal;
+pub mod view;
 
 pub use drop::{Drop, Region};
 pub use shape::{Point, Size};
