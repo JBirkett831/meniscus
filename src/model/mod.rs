@@ -654,6 +654,26 @@ impl Page {
         self.index(id).is_some_and(|i| self.stack[i].full)
     }
 
+    /// Fill the page edge to edge (an app asked for full screen), or go
+    /// back to the size it had before.
+    pub fn set_full(&mut self, id: WindowId, on: bool) {
+        let page = self.size;
+        let Some(i) = self.index(id) else { return };
+        let e = &mut self.stack[i];
+        if on && !e.full {
+            e.before_puddle.get_or_insert(e.drop.content);
+            e.drop = Drop::new(Point::new(page.w / 2.0, page.h / 2.0), page);
+            e.full = true;
+        } else if !on && e.full {
+            if let Some(size) = e.before_puddle.take() {
+                e.drop.content = size;
+            }
+            e.full = false;
+            let drop = e.drop;
+            self.stack[i].drop.centre = self.clamp(drop);
+        }
+    }
+
     /// The topmost drop under a point.
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
         self.region_at(p).map(|(id, _)| id)
@@ -952,6 +972,24 @@ mod tests {
         assert!(!page.is_full(WindowId(1)));
         assert_eq!(content(&page, WindowId(1)), WIN);
         assert_eq!(content(&page, WindowId(1)), before.content);
+    }
+
+    #[test]
+    fn an_app_asking_for_full_screen_fills_the_page_and_goes_back() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.set_full(WindowId(1), true);
+        assert!(page.is_full(WindowId(1)));
+        assert_eq!(content(&page, WindowId(1)), PAGE);
+        page.set_full(WindowId(1), true); // asking twice changes nothing
+        page.set_full(WindowId(1), false);
+        assert!(!page.is_full(WindowId(1)));
+        assert_eq!(content(&page, WindowId(1)), WIN);
+        // From a puddle it goes back to the drop, as Mod+F would.
+        page.toggle_puddle(WindowId(1));
+        page.set_full(WindowId(1), true);
+        page.set_full(WindowId(1), false);
+        assert_eq!(content(&page, WindowId(1)), WIN);
     }
 
     #[test]

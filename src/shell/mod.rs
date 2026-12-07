@@ -118,6 +118,9 @@ pub struct MeniscusState {
 
     /// The size each app was last asked to be (logical px).
     requested: HashMap<WindowId, (i32, i32)>,
+    /// Windows the app itself put in full screen (YouTube's button, F11):
+    /// they are told "fullscreen", not "maximized".
+    app_fullscreen: std::collections::HashSet<WindowId>,
     /// Drop shader elements, kept between frames so unchanged drops cost no
     /// redraw.
     pub(crate) drop_cache: HashMap<(WindowId, String), render::CachedDrop>,
@@ -282,6 +285,7 @@ impl MeniscusState {
             unmapped: Vec::new(),
             next_id: 1,
             requested: HashMap::new(),
+            app_fullscreen: std::collections::HashSet::new(),
             drop_cache: HashMap::new(),
             wire_cache: HashMap::new(),
             backdrops: HashMap::new(),
@@ -664,18 +668,33 @@ impl MeniscusState {
                 drop.content.w.max(min.w).round() as i32,
                 drop.content.h.max(min.h).round() as i32,
             );
-            if self.requested.get(id) == Some(&want) {
+            // Full page: told it is maximized, so it drops its own rounded
+            // corners and shadow and really reaches the edges; or told it is
+            // fullscreen, when the app asked for that.
+            let full = self.desk.is_full(*id);
+            if !full {
+                self.app_fullscreen.remove(id);
+            }
+            let fullscreen = full && self.app_fullscreen.contains(id);
+            let maximized = full && !fullscreen;
+            let states_match = toplevel.with_pending_state(|s| {
+                s.states.contains(xdg_toplevel::State::Fullscreen) == fullscreen
+                    && s.states.contains(xdg_toplevel::State::Maximized) == maximized
+            });
+            if self.requested.get(id) == Some(&want) && states_match {
                 continue;
             }
-            // Full page: told it is maximized, so it drops its own rounded
-            // corners and shadow and really reaches the edges.
-            let full = self.desk.is_full(*id);
             toplevel.with_pending_state(|s| {
                 s.size = Some(want.into());
-                if full {
-                    s.states.set(xdg_toplevel::State::Maximized);
-                } else {
-                    s.states.unset(xdg_toplevel::State::Maximized);
+                for (state, on) in [
+                    (xdg_toplevel::State::Fullscreen, fullscreen),
+                    (xdg_toplevel::State::Maximized, maximized),
+                ] {
+                    if on {
+                        s.states.set(state);
+                    } else {
+                        s.states.unset(state);
+                    }
                 }
             });
             toplevel.send_pending_configure();
@@ -828,6 +847,10 @@ impl MeniscusState {
         let id = WindowId(self.next_id);
         self.next_id += 1;
         let geo = window.geometry();
+        // It asked for full screen before it appeared.
+        let wants_full = window.toplevel().is_some_and(|t| {
+            t.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen))
+        });
         let app_id = window.toplevel().and_then(|t| {
             with_states(t.wl_surface(), |states| {
                 states
@@ -842,6 +865,9 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
         self.recall_drop(id, app_id);
+        if wants_full {
+            self.app_full_screen(id, true);
+        }
         self.just_shown.push(id);
         self.sync_focus();
         self.link_new_window(id);
@@ -850,6 +876,18 @@ impl MeniscusState {
         self.update_surface_outputs();
         let time = self.now_ms();
         self.refresh_pointer_focus(time);
+    }
+
+    /// An app asked to go full screen (`on`) or to leave it.
+    pub(crate) fn app_full_screen(&mut self, id: WindowId, on: bool) {
+        if on {
+            self.app_fullscreen.insert(id);
+            self.desk.set_full(id, true);
+            self.desk.focus(id);
+        } else if self.app_fullscreen.remove(&id) {
+            self.desk.set_full(id, false);
+        }
+        self.needs_redraw = true;
     }
 
     fn remove_window(&mut self, id: WindowId) {
@@ -863,6 +901,7 @@ impl MeniscusState {
         let index = self.windows.iter().position(|(i, _)| *i == id)?;
         let (_, window) = self.windows.remove(index);
         self.requested.remove(&id);
+        self.app_fullscreen.remove(&id);
         self.drop_cache.retain(|k, _| k.0 != id);
         self.forget_window_memory(id);
         self.start_close(id);

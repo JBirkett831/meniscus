@@ -592,3 +592,35 @@ fn a_resize_keeps_to_its_drop_when_the_pointer_ends_up_over_another() {
         "B: {b_w}"
     );
 }
+
+#[test]
+fn an_app_can_go_full_screen_and_come_back() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let t = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.focused().is_some());
+    let id = snap.page.focused().unwrap();
+    // xdg_toplevel states: 1 maximized, 2 fullscreen.
+    let states = |c: &Client| c.state.last_states[&t.toplevel.id()].clone();
+
+    t.toplevel.set_fullscreen(None);
+    client.roundtrip();
+    let full = eventually(&meniscus, |s| {
+        s.page
+            .drop(id)
+            .is_some_and(|d| d.content.w == SIZE.0 as f64)
+    });
+    assert_eq!(full.page.drop(id).unwrap().content.h, SIZE.1 as f64);
+    client.roundtrip();
+    assert_eq!(client.state.configure_sizes.last(), Some(&SIZE));
+    assert!(states(&client).contains(&2), "told it is fullscreen");
+    assert!(!states(&client).contains(&1), "not maximized");
+
+    t.toplevel.unset_fullscreen();
+    client.roundtrip();
+    eventually(&meniscus, |s| {
+        s.page.drop(id).is_some_and(|d| d.content.w == WIN_W as f64)
+    });
+    client.roundtrip();
+    assert!(!states(&client).contains(&2));
+}

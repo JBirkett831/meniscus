@@ -305,6 +305,29 @@ impl XdgShellHandler for MeniscusState {
     // Apps may ask to move themselves (e.g. dragging a custom title bar).
     // Meniscus moves windows with Mod+drag instead, so these are ignored.
     fn move_request(&mut self, _surface: ToplevelSurface, _seat: WlSeat, _serial: Serial) {}
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+    ) {
+        match self.window_id_for_surface(surface.wl_surface()) {
+            Some(id) => self.app_full_screen(id, true),
+            // Not shown yet: remember it; it goes full screen as it appears.
+            None => {
+                surface.with_pending_state(|s| s.states.set(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Fullscreen));
+                if surface.is_initial_configure_sent() {
+                    surface.send_configure();
+                }
+            }
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(id) = self.window_id_for_surface(surface.wl_surface()) {
+            self.app_full_screen(id, false);
+        }
+    }
 }
 
 impl XdgDecorationHandler for MeniscusState {

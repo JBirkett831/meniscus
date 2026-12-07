@@ -423,6 +423,12 @@ impl Desk {
             .is_some_and(|i| self.monitors[i].page.is_full(id))
     }
 
+    pub fn set_full(&mut self, id: WindowId, on: bool) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.set_full(id, on);
+        }
+    }
+
     pub fn toggle_puddle(&mut self, id: WindowId) {
         if let Some(i) = self.index_of(id) {
             self.monitors[i].page.toggle_puddle(id);
