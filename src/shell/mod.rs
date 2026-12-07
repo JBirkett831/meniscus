@@ -650,7 +650,17 @@ impl MeniscusState {
             if self.requested.get(id) == Some(&want) {
                 continue;
             }
-            toplevel.with_pending_state(|s| s.size = Some(want.into()));
+            // Full page: told it is maximized, so it drops its own rounded
+            // corners and shadow and really reaches the edges.
+            let full = self.desk.is_full(*id);
+            toplevel.with_pending_state(|s| {
+                s.size = Some(want.into());
+                if full {
+                    s.states.set(xdg_toplevel::State::Maximized);
+                } else {
+                    s.states.unset(xdg_toplevel::State::Maximized);
+                }
+            });
             toplevel.send_pending_configure();
             self.requested.insert(*id, want);
         }

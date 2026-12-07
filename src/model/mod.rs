@@ -66,6 +66,9 @@ struct Entry {
     drop: Drop,
     /// The size before spreading into a puddle, to go back to.
     before_puddle: Option<Size>,
+    /// Filling the whole page, edge to edge, with no water: the step after
+    /// a puddle.
+    full: bool,
 }
 
 /// The page: one per monitor. Holds drops from bottom to top.
@@ -124,6 +127,9 @@ impl Page {
     pub fn set_size(&mut self, size: Size) {
         self.size = size;
         for i in 0..self.stack.len() {
+            if self.stack[i].full {
+                self.stack[i].drop = Drop::new(Point::new(size.w / 2.0, size.h / 2.0), size);
+            }
             self.stack[i].drop.centre = self.clamp(self.stack[i].drop);
         }
     }
@@ -148,6 +154,7 @@ impl Page {
             id,
             drop,
             before_puddle: None,
+            full: false,
         });
         self.focused = Some(id);
     }
@@ -249,6 +256,7 @@ impl Page {
                 id,
                 drop,
                 before_puddle: None,
+                full: false,
             }),
             None => return,
         }
@@ -400,7 +408,12 @@ impl Page {
         let Some(i) = self.index(id) else {
             return false;
         };
-        let e = self.stack.remove(i);
+        let mut e = self.stack.remove(i);
+        if e.full {
+            e.full = false;
+            let aspect = e.before_puddle.map_or(e.drop.aspect(), |b| b.w / b.h);
+            e.drop.content = Drop::puddle_content(aspect, self.size);
+        }
         self.away.push(e);
         if self.focused == Some(id) {
             self.focused = self.stack.last().map(|e| e.id);
@@ -549,20 +562,27 @@ impl Page {
             let drop = self.stack[i].drop.scaled(NOTCH_FACTOR.powf(notches), page);
             self.stack[i].drop = drop;
             self.stack[i].before_puddle = None;
+            self.stack[i].full = false;
             self.stack[i].drop.centre = self.clamp(drop);
         }
     }
 
-    /// Spread a drop into a puddle in the middle of the page, or bring a
-    /// puddle back to the size and place it had.
+    /// Step a drop along drop → puddle → full page → drop: spread it into a
+    /// puddle in the middle of the page, then fill the page edge to edge,
+    /// then bring it back to the size it had.
     pub fn toggle_puddle(&mut self, id: WindowId) {
         let page = self.size;
         let Some(i) = self.index(id) else { return };
         let e = self.stack[i];
         match e.before_puddle {
-            Some(size) => {
+            Some(size) if e.full => {
                 self.stack[i].drop.content = size;
                 self.stack[i].before_puddle = None;
+                self.stack[i].full = false;
+            }
+            Some(_) => {
+                self.stack[i].drop = Drop::new(Point::new(page.w / 2.0, page.h / 2.0), page);
+                self.stack[i].full = true;
             }
             None => {
                 self.stack[i].before_puddle = Some(e.drop.content);
@@ -594,7 +614,7 @@ impl Page {
 
     /// Move a drop. At least `MIN_VISIBLE` pixels of its outline stay on the page.
     pub fn move_by(&mut self, id: WindowId, dx: f64, dy: f64) {
-        if let Some(i) = self.index(id) {
+        if let Some(i) = self.index(id).filter(|&i| !self.stack[i].full) {
             let mut drop = self.stack[i].drop;
             drop.centre = Point::new(drop.centre.x + dx, drop.centre.y + dy);
             self.stack[i].drop.centre = self.clamp(drop);
@@ -606,10 +626,32 @@ impl Page {
         self.stack
             .iter()
             .rev()
-            .find_map(|e| match e.drop.region(p, self.size) {
+            .find_map(|e| match self.region_of(e.id, p)? {
                 Region::Outside => None,
                 region => Some((e.id, region)),
             })
+    }
+
+    /// Which part of drop `id` a point is in. A full drop is all app, to
+    /// its corners.
+    pub fn region_of(&self, id: WindowId, p: Point) -> Option<Region> {
+        let e = &self.stack[self.index(id)?];
+        if !e.full {
+            return Some(e.drop.region(p, self.size));
+        }
+        let o = e.drop.content_origin();
+        let inside = (o.x..o.x + e.drop.content.w).contains(&p.x)
+            && (o.y..o.y + e.drop.content.h).contains(&p.y);
+        Some(if inside {
+            Region::Content
+        } else {
+            Region::Outside
+        })
+    }
+
+    /// Whether drop `id` fills its page, edge to edge.
+    pub fn is_full(&self, id: WindowId) -> bool {
+        self.index(id).is_some_and(|i| self.stack[i].full)
     }
 
     /// The topmost drop under a point.
@@ -882,8 +924,52 @@ mod tests {
             Drop::puddle_content(2.0, PAGE).w
         ));
         assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        page.toggle_puddle(WindowId(1)); // the full page
         page.toggle_puddle(WindowId(1));
         assert_eq!(content(&page, WindowId(1)), WIN);
+    }
+
+    #[test]
+    fn puddle_then_full_page_then_back() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.move_by(WindowId(1), -100.0, 0.0);
+        let before = page.drop(WindowId(1)).unwrap();
+        page.toggle_puddle(WindowId(1));
+        assert!(!page.is_full(WindowId(1)));
+        page.toggle_puddle(WindowId(1));
+        assert!(page.is_full(WindowId(1)));
+        assert_eq!(content(&page, WindowId(1)), PAGE);
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        // All app, right into the corners; and it can't be dragged about.
+        assert_eq!(
+            page.region_at(Point::new(1.0, 1.0)),
+            Some((WindowId(1), Region::Content))
+        );
+        page.move_by(WindowId(1), 50.0, 0.0);
+        assert_eq!(centre(&page, WindowId(1)), Point::new(500.0, 400.0));
+        page.toggle_puddle(WindowId(1));
+        assert!(!page.is_full(WindowId(1)));
+        assert_eq!(content(&page, WindowId(1)), WIN);
+        assert_eq!(content(&page, WindowId(1)), before.content);
+    }
+
+    #[test]
+    fn a_full_drop_put_away_comes_back_a_puddle() {
+        let mut page = Page::new(PAGE);
+        page.add(WindowId(1), WIN);
+        page.toggle_puddle(WindowId(1));
+        page.toggle_puddle(WindowId(1));
+        page.put_away(WindowId(1));
+        page.restore(WindowId(1));
+        assert!(!page.is_full(WindowId(1)));
+        assert!(close(
+            content(&page, WindowId(1)).w,
+            Drop::puddle_content(2.0, PAGE).w
+        ));
+        // and the next press goes on to the full page again
+        page.toggle_puddle(WindowId(1));
+        assert!(page.is_full(WindowId(1)));
     }
 
     #[test]

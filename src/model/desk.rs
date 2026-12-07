@@ -317,7 +317,8 @@ impl Desk {
             .into_iter()
             .rev()
             .find_map(|id| {
-                let region = self.drop(id)?.region(p, self.size_of(id)?);
+                let m = &self.monitors[self.index_of(id)?];
+                let region = m.page.region_of(id, m.to_page(p))?;
                 (region != super::Region::Outside).then_some((id, region))
             })
     }
@@ -414,6 +415,12 @@ impl Desk {
         if let Some(i) = self.index_of(id) {
             self.monitors[i].page.resize_by_notches(id, notches);
         }
+    }
+
+    /// Whether drop `id` fills its page, edge to edge.
+    pub fn is_full(&self, id: WindowId) -> bool {
+        self.index_of(id)
+            .is_some_and(|i| self.monitors[i].page.is_full(id))
     }
 
     pub fn toggle_puddle(&mut self, id: WindowId) {

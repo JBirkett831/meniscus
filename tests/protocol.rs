@@ -475,10 +475,10 @@ fn a_tiny_drop_is_a_mini_view_and_clicks_only_focus() {
 }
 
 #[test]
-fn alt_f_spreads_into_a_puddle_and_back() {
+fn alt_f_spreads_into_a_puddle_then_the_full_screen_and_back() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
-    let _t = client.mapped_toplevel();
+    let t = client.mapped_toplevel();
     let snap = eventually(&meniscus, |s| s.page.focused().is_some());
     let id = snap.page.focused().unwrap();
     const KEY_F: u32 = 33 + 8;
@@ -493,9 +493,21 @@ fn alt_f_spreads_into_a_puddle_and_back() {
     assert!((puddle.content.w - expected.w).abs() < 0.01);
     meniscus.key(KEY_F, true);
     meniscus.key(KEY_F, false);
+    let full = meniscus.snapshot().page.drop(id).unwrap();
+    assert_eq!(full.content.w, SIZE.0 as f64);
+    assert_eq!(full.content.h, SIZE.1 as f64);
+    // The app is asked to fill the screen, maximized (xdg state 1).
+    client.roundtrip();
+    assert_eq!(client.state.configure_sizes.last(), Some(&SIZE));
+    let maximized = |c: &Client| c.state.last_states[&t.toplevel.id()].contains(&1);
+    assert!(maximized(&client));
+    meniscus.key(KEY_F, true);
+    meniscus.key(KEY_F, false);
     meniscus.key(KEY_LEFTALT, false);
     let back = meniscus.snapshot().page.drop(id).unwrap();
     assert_eq!(back.content.w, WIN_W as f64);
+    client.roundtrip();
+    assert!(!maximized(&client));
 }
 
 #[test]

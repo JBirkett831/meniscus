@@ -375,6 +375,13 @@ impl MeniscusState {
         let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
         let on = |d: Drop| Drop::new(at(d.centre), d.content);
         let now = self.motion_now();
+        // A drop filling this screen edge to edge hides everything under it.
+        let cover = self
+            .desk
+            .windows_bottom_to_top()
+            .into_iter()
+            .rev()
+            .find(|&id| self.desk.is_full(id) && self.desk.monitor_of(id) == Some(name));
         // The page under every drop (wires, ripples, wallpaper layers), and
         // the same drawn small for the frosted glass to blur.
         let page_elements = match &shaders {
@@ -428,6 +435,7 @@ impl MeniscusState {
                     size,
                     scale,
                 )),
+                None if cover.is_some() => {}
                 None => elements.push(MeniscusElement::Shader(shaders.resting_ring(size.h, scale))),
             }
         }
@@ -471,8 +479,8 @@ impl MeniscusState {
                 }
             }
         }
-        // Then beads.
-        if let Some(shaders) = &shaders {
+        // Then beads (on the page, so hidden under a full drop).
+        if let (Some(shaders), None) = (&shaders, cover) {
             for id in self.desk.beads() {
                 // Not while shrinking into it or waiting to appear; on its
                 // way out of its drop while appearing.
@@ -567,6 +575,23 @@ impl MeniscusState {
                     elements.extend(popups.into_iter().map(MeniscusElement::Popup));
                 }
             }
+            // Full: the app as it is, unclipped, with no water; and
+            // nothing under it.
+            if Some(id) == cover {
+                if let Some(surface) = &surface {
+                    let app: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                        render_elements_from_surface_tree(
+                            renderer,
+                            surface,
+                            location,
+                            Scale::from(scale),
+                            app_alpha,
+                            Kind::Unspecified,
+                        );
+                    elements.extend(app.into_iter().map(MeniscusElement::Popup));
+                }
+                break;
+            }
             if let Some((_, over, _)) = &cached {
                 elements.push(MeniscusElement::Shader(over.clone()));
             }
@@ -588,7 +613,9 @@ impl MeniscusState {
                 }
             }
         }
-        elements.extend(page_elements);
+        if cover.is_none() {
+            elements.extend(page_elements);
+        }
         elements
     }
 
