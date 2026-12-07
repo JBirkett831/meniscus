@@ -83,6 +83,10 @@ pub struct MeniscusState {
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
+    /// Clipboard tools (wl-copy, clipboard managers) use these instead of
+    /// opening a window to get focus.
+    pub ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
+    pub wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     pub xdg_activation_state: XdgActivationState,
     pub viewporter_state: ViewporterState,
     pub fractional_scale_state: FractionalScaleManagerState,
@@ -217,6 +221,7 @@ impl MeniscusState {
             })?;
         screencopy::create_global(&dh);
 
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
         seat.add_keyboard(XkbConfig::default(), 400, 30)?;
@@ -246,7 +251,19 @@ impl MeniscusState {
             output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(&dh),
             seat_state,
             data_device_state: DataDeviceState::new::<Self>(&dh),
-            primary_selection_state: PrimarySelectionState::new::<Self>(&dh),
+            ext_data_control_state:
+                smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+                    &dh,
+                    Some(&primary_selection_state),
+                    |_| true,
+                ),
+            wlr_data_control_state:
+                smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+                    &dh,
+                    Some(&primary_selection_state),
+                    |_| true,
+                ),
+            primary_selection_state,
             xdg_activation_state: XdgActivationState::new::<Self>(&dh),
             viewporter_state: ViewporterState::new::<Self>(&dh),
             fractional_scale_state: FractionalScaleManagerState::new::<Self>(&dh),

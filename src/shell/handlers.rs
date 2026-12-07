@@ -410,6 +410,24 @@ delegate_xdg_decoration!(MeniscusState);
 delegate_seat!(MeniscusState);
 delegate_data_device!(MeniscusState);
 delegate_primary_selection!(MeniscusState);
+smithay::delegate_ext_data_control!(MeniscusState);
+smithay::delegate_data_control!(MeniscusState);
+
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for MeniscusState {
+    fn data_control_state(
+        &self,
+    ) -> &smithay::wayland::selection::ext_data_control::DataControlState {
+        &self.ext_data_control_state
+    }
+}
+
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for MeniscusState {
+    fn data_control_state(
+        &self,
+    ) -> &smithay::wayland::selection::wlr_data_control::DataControlState {
+        &self.wlr_data_control_state
+    }
+}
 delegate_output!(MeniscusState);
 delegate_xdg_activation!(MeniscusState);
 delegate_viewporter!(MeniscusState);
