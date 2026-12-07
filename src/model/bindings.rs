@@ -86,6 +86,7 @@ pub fn is_terminal(app_id: &str) -> bool {
     matches!(
         app_id,
         "kitty"
+            | "safyre-terminal"
             | "foot"
             | "footclient"
             | "Alacritty"
@@ -178,6 +179,7 @@ mod tests {
         assert!(is_clipboard_key(keysym::V));
         assert!(!is_clipboard_key(keysym::Q));
         assert!(is_terminal("kitty"));
+        assert!(is_terminal("safyre-terminal"));
         assert!(!is_terminal("firefox"));
         // Mod+C/V are not meniscus shortcuts: they go on to the app.
         let b = Bindings::new(Modifier::Super);
