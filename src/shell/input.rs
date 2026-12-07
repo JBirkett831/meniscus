@@ -6,10 +6,11 @@ use std::collections::HashSet;
 use smithay::{
     backend::input::{AxisRelativeDirection, ButtonState, KeyState},
     input::{
-        keyboard::{FilterResult, Keycode},
+        keyboard::{FilterResult, KeyboardTarget, Keycode},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
 use super::MeniscusState;
@@ -67,6 +68,8 @@ enum KeyOutcome {
     Sleep,
     /// A media key: run its command.
     Media(&'static [&'static str]),
+    /// Mod+C / Mod+V: send the app Ctrl+C / Ctrl+V instead.
+    Clipboard(Keycode),
 }
 
 /// Run a media key's command in the background. It isn't an app, so it
@@ -219,6 +222,15 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Wheel(a)));
                 }
+                // Mod+C / Mod+V: copy and paste, like on a Mac.
+                if action.is_none()
+                    && !mods.shift
+                    && bindings.modifier_held(mods)
+                    && crate::model::bindings::is_clipboard_key(sym.raw())
+                {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Clipboard(keycode)));
+                }
                 match action {
                     Some(action) => {
                         me.input.swallowed.insert(raw);
@@ -239,6 +251,7 @@ impl MeniscusState {
                 }
             }
             Some(KeyOutcome::Media(argv)) => run_media(argv),
+            Some(KeyOutcome::Clipboard(keycode)) => self.send_as_ctrl(keycode, time),
             Some(KeyOutcome::Sleep) => {
                 tracing::info!("power key: going to sleep");
                 // Off the main loop: systemctl waits on logind.
@@ -254,6 +267,49 @@ impl MeniscusState {
             }
             None => {}
         }
+    }
+
+    /// Send the focused app a tap of `keycode` with Ctrl (Ctrl+Shift in a
+    /// terminal) held in place of the meniscus modifier, then put the real
+    /// modifiers back.
+    fn send_as_ctrl(&mut self, keycode: Keycode, time: u32) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        let Some(focus) = keyboard.current_focus() else {
+            return;
+        };
+        let terminal = with_states(&focus, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
+        })
+        .is_some_and(|id| crate::model::bindings::is_terminal(&id));
+        let real = keyboard.modifier_state();
+        let mut fake = real;
+        // xkb's real modifiers have fixed bits: Shift 0, Control 2,
+        // Mod1 (Alt) 3, Mod4 (Super) 6.
+        let (shift, ctrl, alt, logo) = (1 << 0, 1 << 2, 1 << 3, 1 << 6);
+        fake.serialized.depressed &= !(alt | logo);
+        fake.serialized.depressed |= ctrl | if terminal { shift } else { 0 };
+        fake.alt = false;
+        fake.logo = false;
+        fake.ctrl = true;
+        fake.shift = terminal;
+        let seat = self.seat.clone();
+        focus.modifiers(&seat, self, fake, SERIAL_COUNTER.next_serial());
+        for state in [KeyState::Pressed, KeyState::Released] {
+            keyboard.input_forward(
+                self,
+                keycode,
+                state,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                false,
+            );
+        }
+        focus.modifiers(&seat, self, real, SERIAL_COUNTER.next_serial());
     }
 
     pub fn run_action(&mut self, action: Action) {

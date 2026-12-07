@@ -49,6 +49,8 @@ pub mod keysym {
     pub const E: u32 = 0x0065;
     pub const F: u32 = 0x0066;
     pub const M: u32 = 0x006d;
+    pub const C: u32 = 0x0063;
+    pub const V: u32 = 0x0076;
     pub const SPACE: u32 = 0x0020;
     pub const LEFT: u32 = 0xff51;
     pub const UP: u32 = 0xff52;
@@ -71,6 +73,30 @@ pub mod media {
     pub const PAUSE: u32 = 0x1008_ff31;
     pub const NEXT: u32 = 0x1008_ff17;
     pub const PREVIOUS: u32 = 0x1008_ff16;
+}
+
+/// Mod+C / Mod+V copy and paste, like on a Mac: the key goes to the app as
+/// Ctrl+C / Ctrl+V. Returns whether the key is one of them.
+pub fn is_clipboard_key(keysym: u32) -> bool {
+    matches!(keysym, keysym::C | keysym::V)
+}
+
+/// Terminals copy and paste with Ctrl+Shift (their Ctrl+C stops the program).
+pub fn is_terminal(app_id: &str) -> bool {
+    matches!(
+        app_id,
+        "kitty"
+            | "foot"
+            | "footclient"
+            | "Alacritty"
+            | "org.wezfurlong.wezterm"
+            | "com.mitchellh.ghostty"
+            | "org.gnome.Console"
+            | "org.gnome.Ptyxis"
+            | "org.gnome.Terminal"
+            | "org.kde.konsole"
+            | "xterm"
+    )
 }
 
 /// The command a media key runs, if it is one.
@@ -145,6 +171,19 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_keys() {
+        assert!(is_clipboard_key(keysym::C));
+        assert!(is_clipboard_key(keysym::V));
+        assert!(!is_clipboard_key(keysym::Q));
+        assert!(is_terminal("kitty"));
+        assert!(!is_terminal("firefox"));
+        // Mod+C/V are not meniscus shortcuts: they go on to the app.
+        let b = Bindings::new(Modifier::Super);
+        assert_eq!(b.action(SUPER, keysym::C), None);
+        assert_eq!(b.action(SUPER, keysym::V), None);
+    }
 
     #[test]
     fn media_keys_run_commands_and_letters_do_not() {
