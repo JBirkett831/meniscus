@@ -22,10 +22,17 @@
 
 ## Tasks
 
-- [ ] 1. `model/view.rs` (pure, unit tested): `layout_size`, `view_scale`, `to_app`, `to_screen`, `follow_app`.
-- [ ] 2. Shell: `configure_sizes` asks for the layout size; first configure offers it; `app_committed_size` uses `follow_app`; drop `mini_scale`; add `max_size`.
-- [ ] 3. Render: app surfaces and popups scaled about the shown drop's content origin; glass grows by `1/scale`.
-- [ ] 4. Input: `hit`/`surface_under` in app space; motion/relative motion/confine; popup unconstraining.
-- [ ] 5. Protocol tests updated (no configure while resizing; clicks reach a small drop at the right spot); offscreen hook; screenshots of kitty at puddle and small sizes; scenes and bench still fine.
+- [x] 1. `model/view.rs` (pure, unit tested): `layout_size`, `view_scale`, `to_app`, `to_screen`, `follow_app`.
+- [x] 2. Shell: `configure_sizes` asks for the layout size; first configure offers it; `app_committed_size` uses `follow_app`; drop `mini_scale`; add `max_size`.
+- [x] 3. Render: app surfaces and popups scaled about the shown drop's content origin; glass grows by `1/scale`.
+- [x] 4. Input: `hit`/`surface_under` in app space; motion/relative motion/confine; popup unconstraining.
+- [x] 5. Protocol tests updated (no configure while resizing; clicks reach a small drop at the right spot); offscreen hook; screenshots of kitty at puddle and small sizes; scenes and bench still fine.
 
 **Gate before every commit:** `set -o pipefail; cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`.
+
+## Verification (2026-12-07)
+
+- Headless protocol test `a_small_drop_shows_the_whole_app_and_the_pointer_is_scaled_to_match`: a drop at half size keeps the app's layout, pointer motion reaches the app at twice the distance, clicks reach it, and a drag held past the drop keeps the same scale.
+- Offscreen shots (`MENISCUS_SHOT_NOTCHES`, scale 2) of kitty and Firefox at puddle, default and small sizes: the same layout (same line breaks, same columns), only smaller; clip, glass ring and frost line up at every size, down to a droplet.
+- Not checked live: menus (popups) in a scaled drop, pointer lock/confinement in a scaled drop, drag and drop between scaled drops.
+- Seen, not new: at the bottom of a puddle the glass ring shows a faint blurred copy of the app's top row (also on the commit before this work).
