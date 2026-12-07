@@ -717,6 +717,15 @@ mod tests {
     }
 
     #[test]
+    fn fingers_up_grow_and_down_shrink_with_traditional_scrolling() {
+        // Natural scrolling off: fingers moving up scroll the content up (-).
+        let up = finger(-15.0, AxisRelativeDirection::Identical);
+        assert_eq!(resize_notches(&up), 1.0);
+        let down = finger(15.0, AxisRelativeDirection::Identical);
+        assert_eq!(resize_notches(&down), -1.0);
+    }
+
+    #[test]
     fn wheel_up_grows_and_down_shrinks() {
         let up = AxisFrame::new(0)
             .source(AxisSource::Wheel)

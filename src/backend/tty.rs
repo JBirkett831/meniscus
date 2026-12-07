@@ -711,12 +711,13 @@ fn rescan(
 fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBackend>) {
     match event {
         InputEvent::DeviceAdded { mut device } => {
-            // Touchpads: tap to click, and scroll like a Mac.
+            // Touchpads: tap to click; fingers down scroll down the page
+            // (owner's choice, not Mac-style natural scrolling).
             if device.config_tap_finger_count() > 0 {
                 let _ = device.config_tap_set_enabled(true);
             }
             if device.config_scroll_has_natural_scroll() {
-                let _ = device.config_scroll_set_natural_scroll_enabled(true);
+                let _ = device.config_scroll_set_natural_scroll_enabled(false);
             }
         }
         InputEvent::DeviceRemoved { .. } => {}
