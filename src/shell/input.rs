@@ -323,12 +323,7 @@ impl MeniscusState {
         tracing::debug!(?action, "shortcut");
         match action {
             Action::SpawnTerminal => {
-                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                let program = crate::model::desktop::terminal_program(
-                    std::env::var_os("PATH").as_deref(),
-                    home.as_deref(),
-                );
-                let _ = self.spawn(&[program]);
+                let _ = self.spawn(&[crate::model::desktop::terminal_here()]);
             }
             Action::CloseFocused => self.close_focused(),
             Action::TogglePuddle => {

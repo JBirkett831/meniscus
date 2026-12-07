@@ -533,7 +533,8 @@ fn clicking_a_name_launches_it_and_clicking_away_closes() {
     meniscus.pointer_button(BTN_LEFT, false);
     let snap = eventually(&meniscus, |s| s.ring.is_some());
 
-    // Click the third name: a terminal app, so it runs in kitty.
+    // Click the third name: a terminal app, so it runs in the terminal
+    // (Safyre Terminal where installed, else kitty).
     let (ring, names) = snap.ring.unwrap();
     let row = ring.rows(names.len(), page)[2];
     meniscus.pointer_motion(row.start.x + 15.0, row.start.y);
@@ -542,7 +543,11 @@ fn clicking_a_name_launches_it_and_clicking_away_closes() {
     let snap = eventually(&meniscus, |s| s.ring.is_none());
     assert_eq!(
         snap.spawned,
-        vec![vec!["kitty".to_string(), "-e".into(), "htop".into()]]
+        vec![vec![
+            meniscus::model::desktop::terminal_here(),
+            "-e".into(),
+            "htop".into()
+        ]]
     );
 
     // Open again, then click on the app's drop: the ring closes and the app

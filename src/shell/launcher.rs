@@ -41,8 +41,10 @@ pub fn application_dirs() -> Vec<PathBuf> {
 pub fn scan(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
     let mut found = Vec::new();
     let mut budget = MAX_FILES;
+    // Terminal apps run in Safyre Terminal when it's installed.
+    let terminal = desktop::terminal_here();
     for dir in dirs {
-        collect(dir, dir, &mut found, &mut budget, 0);
+        collect(dir, dir, &terminal, &mut found, &mut budget, 0);
     }
     desktop::merge(found)
         .into_iter()
@@ -53,6 +55,7 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<DesktopEntry> {
 fn collect(
     root: &Path,
     dir: &Path,
+    terminal: &str,
     found: &mut Vec<DesktopEntry>,
     budget: &mut usize,
     depth: usize,
@@ -71,7 +74,7 @@ fn collect(
         };
         if meta.is_dir() {
             if depth < 4 {
-                collect(root, &path, found, budget, depth + 1);
+                collect(root, &path, terminal, found, budget, depth + 1);
             }
             continue;
         }
@@ -85,7 +88,9 @@ fn collect(
         ) else {
             continue;
         };
-        if let Some(entry) = desktop::parse(&desktop::file_id(relative), &text) {
+        if let Some(entry) =
+            desktop::parse_with_terminal(&desktop::file_id(relative), &text, terminal)
+        {
             found.push(entry);
         }
     }

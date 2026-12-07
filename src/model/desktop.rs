@@ -5,8 +5,9 @@
 //! quoting rules and run directly, never through a shell, so a desktop file
 //! can't smuggle in shell syntax.
 
-/// The terminal that `Terminal=true` apps run in.
-pub const TERMINAL: &[&str] = &["kitty", "-e"];
+/// What runs the program after it in a terminal (Safyre Terminal passes
+/// it on to kitty).
+const RUN_IN: &str = "-e";
 
 /// What Super+Enter starts: Safyre Terminal when it is installed (on
 /// `PATH`, or in `~/.local/bin`, which a session's `PATH` may lack), else
@@ -24,6 +25,12 @@ pub fn terminal_program(path: Option<&std::ffi::OsStr>, home: Option<&std::path:
         Some(p) => p.to_string_lossy().into_owned(),
         None => "kitty".into(),
     }
+}
+
+/// [`terminal_program`] for this session's `PATH` and `HOME`.
+pub fn terminal_here() -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    terminal_program(std::env::var_os("PATH").as_deref(), home.as_deref())
 }
 
 fn is_executable(p: &std::path::Path) -> bool {
@@ -45,6 +52,11 @@ pub struct DesktopEntry {
 /// Read one desktop file. `None` for anything that isn't a visible,
 /// runnable application.
 pub fn parse(id: &str, text: &str) -> Option<DesktopEntry> {
+    parse_with_terminal(id, text, "kitty")
+}
+
+/// [`parse`], with `Terminal=true` apps run in `run_in`.
+pub fn parse_with_terminal(id: &str, text: &str, run_in: &str) -> Option<DesktopEntry> {
     let mut in_entry = false;
     let (mut name, mut exec, mut kind, mut try_exec) = (None, None, None, None);
     let (mut hidden, mut terminal) = (false, false);
@@ -80,7 +92,7 @@ pub fn parse(id: &str, text: &str) -> Option<DesktopEntry> {
     let name = name.filter(|n| !n.trim().is_empty())?;
     let mut argv = split_exec(&exec?, &name)?;
     if terminal {
-        let mut wrapped: Vec<String> = TERMINAL.iter().map(|s| s.to_string()).collect();
+        let mut wrapped = vec![run_in.to_string(), RUN_IN.to_string()];
         wrapped.append(&mut argv);
         argv = wrapped;
     }
@@ -348,6 +360,12 @@ Exec=firefox --new-window %u
         assert_eq!(
             parse("htop.desktop", text).unwrap().argv,
             args(&["kitty", "-e", "htop"])
+        );
+        assert_eq!(
+            parse_with_terminal("htop.desktop", text, "/x/safyre-terminal")
+                .unwrap()
+                .argv,
+            args(&["/x/safyre-terminal", "-e", "htop"])
         );
     }
 
