@@ -8,6 +8,29 @@
 /// The terminal that `Terminal=true` apps run in.
 pub const TERMINAL: &[&str] = &["kitty", "-e"];
 
+/// What Super+Enter starts: Safyre Terminal when it is installed (on
+/// `PATH`, or in `~/.local/bin`, which a session's `PATH` may lack), else
+/// kitty.
+pub fn terminal_program(path: Option<&std::ffi::OsStr>, home: Option<&std::path::Path>) -> String {
+    const SAFYRE: &str = "safyre-terminal";
+    let local = home.map(|h| h.join(".local/bin"));
+    let found = path
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .chain(local)
+        .map(|dir| dir.join(SAFYRE))
+        .find(|p| is_executable(p));
+    match found {
+        Some(p) => p.to_string_lossy().into_owned(),
+        None => "kitty".into(),
+    }
+}
+
+fn is_executable(p: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopEntry {
     /// Desktop file id, e.g. `org.mozilla.firefox.desktop`.
@@ -284,6 +307,39 @@ Exec=firefox --new-window %u
         let e = parse("a.desktop", text).unwrap();
         assert_eq!(e.name, "A B");
         assert_eq!(e.argv, args(&["run", "it"]));
+    }
+
+    #[test]
+    fn super_enter_prefers_safyre_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("meniscus-term-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let empty = root.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let path = std::env::join_paths([&empty]).unwrap();
+        // Not installed: kitty.
+        assert_eq!(terminal_program(Some(&path), Some(&home)), "kitty");
+        // Not executable: still kitty.
+        let t = bin.join("safyre-terminal");
+        std::fs::write(&t, "#!/bin/sh\n").unwrap();
+        assert_eq!(terminal_program(Some(&path), Some(&home)), "kitty");
+        // In ~/.local/bin though PATH lacks it.
+        std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            terminal_program(Some(&path), Some(&home)),
+            t.to_string_lossy()
+        );
+        // PATH wins over ~/.local/bin.
+        let sys = empty.join("safyre-terminal");
+        std::fs::write(&sys, "").unwrap();
+        std::fs::set_permissions(&sys, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            terminal_program(Some(&path), Some(&home)),
+            sys.to_string_lossy()
+        );
     }
 
     #[test]
