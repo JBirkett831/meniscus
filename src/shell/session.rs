@@ -27,6 +27,8 @@ pub struct SessionPlan {
     pub unset: Vec<String>,
     /// Commands run once the environment is exported.
     pub after_export: Vec<Vec<String>>,
+    /// Commands run when the session stops.
+    pub on_stop: Vec<Vec<String>>,
 }
 
 /// Portal services that may still be running from an earlier session (niri,
@@ -38,6 +40,12 @@ pub const PORTALS: &[&str] = &[
     "xdg-desktop-portal-gtk.service",
     "xdg-desktop-portal-wlr.service",
 ];
+
+/// The transient unit that holds `graphical-session.target` up while
+/// meniscus runs (niri gets it from niri.service). Fedora's portals have
+/// `Requisite=graphical-session.target`: without it none start, and apps
+/// fall back to their own file dialogs.
+pub const SESSION_UNIT: &str = "meniscus-session.service";
 
 /// Lock after this long with no input (s), and before sleeping.
 pub const LOCK_AFTER: u32 = 600;
@@ -119,12 +127,34 @@ pub fn plan(
         "try-restart".to_string(),
     ];
     restart.extend(PORTALS.iter().map(|s| s.to_string()));
+    let stop_unit: Vec<String> = ["systemctl", "--user", "stop", SESSION_UNIT]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let start_unit: Vec<String> = [
+        "systemd-run",
+        "--user",
+        "--collect",
+        &format!("--unit={SESSION_UNIT}"),
+        "--description=meniscus session",
+        "--property=BindsTo=graphical-session.target",
+        "--property=Before=graphical-session.target",
+        "--property=Wants=graphical-session-pre.target",
+        "--property=After=graphical-session-pre.target",
+        "sleep",
+        "infinity",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     SessionPlan {
         x_display,
         helpers,
         export,
         unset,
-        after_export: vec![restart],
+        // A unit left by a meniscus that crashed is stopped first.
+        after_export: vec![stop_unit.clone(), start_unit, restart],
+        on_stop: vec![stop_unit],
     }
 }
 
@@ -182,6 +212,9 @@ impl MeniscusState {
         for mut child in self.helpers.drain(..) {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        for argv in &plan.on_stop {
+            run_quietly(Command::new(&argv[0]).args(&argv[1..]));
         }
         run_quietly(
             Command::new("systemctl")
@@ -253,15 +286,36 @@ mod tests {
     fn portals_from_an_earlier_session_are_restarted_after_the_export() {
         let p = plan("wayland-1", None, false, false);
         assert_eq!(
-            p.after_export,
-            vec![vec![
+            p.after_export.last().unwrap(),
+            &vec![
                 "systemctl",
                 "--user",
                 "try-restart",
                 "xdg-desktop-portal.service",
                 "xdg-desktop-portal-gtk.service",
                 "xdg-desktop-portal-wlr.service",
-            ]]
+            ]
+        );
+    }
+
+    #[test]
+    fn the_graphical_session_starts_after_the_export_and_stops_on_exit() {
+        // Fedora's portals have Requisite=graphical-session.target: without
+        // it, Firefox falls back to GTK's own file dialog.
+        let p = plan("wayland-1", None, false, false);
+        let start = &p.after_export[1];
+        assert_eq!(start[..3], ["systemd-run", "--user", "--collect"]);
+        assert!(start.contains(&format!("--unit={SESSION_UNIT}")));
+        assert!(start.contains(&"--property=BindsTo=graphical-session.target".to_string()));
+        assert!(start.contains(&"--property=Before=graphical-session.target".to_string()));
+        // A unit left by a crashed meniscus is stopped first.
+        assert_eq!(
+            p.after_export[0],
+            vec!["systemctl", "--user", "stop", SESSION_UNIT]
+        );
+        assert_eq!(
+            p.on_stop,
+            vec![vec!["systemctl", "--user", "stop", SESSION_UNIT]]
         );
     }
 
