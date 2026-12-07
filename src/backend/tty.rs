@@ -743,7 +743,12 @@ fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBacken
             let source = event.source();
             let mut frame = AxisFrame::new(event.time_msec()).source(source);
             for axis in [Axis::Horizontal, Axis::Vertical] {
-                if let Some(amount) = event.amount(axis) {
+                frame = frame.relative_direction(axis, event.relative_direction(axis));
+                // A touchpad reports lifted fingers as a zero scroll: apps
+                // need the stop (Firefox's touchpad scrolling hangs without it).
+                if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
+                    frame = frame.stop(axis);
+                } else if let Some(amount) = event.amount(axis) {
                     frame = frame.value(axis, amount);
                     if let Some(v120) = event.amount_v120(axis) {
                         frame = frame.v120(axis, v120 as i32);
@@ -752,8 +757,6 @@ fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBacken
                     frame = frame
                         .value(axis, v120 / 120.0 * 15.0)
                         .v120(axis, v120 as i32);
-                } else if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
-                    frame = frame.stop(axis);
                 }
             }
             state.pointer_axis(frame);

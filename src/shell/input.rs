@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use smithay::{
-    backend::input::{ButtonState, KeyState},
+    backend::input::{AxisRelativeDirection, ButtonState, KeyState},
     input::{
         keyboard::{FilterResult, Keycode},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
@@ -24,17 +24,33 @@ pub const TINY_DROP: f64 = 48.0;
 /// Trackpad scroll distance (logical px) that counts as one notch.
 pub const PX_PER_NOTCH: f64 = 15.0;
 
-/// How many notches to grow (positive) or shrink (negative) for a scroll.
-/// Scrolling up or away grows the drop.
+/// Scroll notches as an app sees them: positive scrolls the content down.
 pub fn scroll_notches(frame: &AxisFrame) -> f64 {
     let (h, v) = frame.axis;
     let amount = if v != 0.0 { v } else { h };
     match frame.v120 {
         Some((h120, v120)) if v120 != 0 || h120 != 0 => {
             let v = if v120 != 0 { v120 } else { h120 };
-            -(v as f64) / 120.0
+            v as f64 / 120.0
         }
-        _ => -amount / PX_PER_NOTCH,
+        _ => amount / PX_PER_NOTCH,
+    }
+}
+
+/// How many notches to grow (positive) or shrink (negative) a drop: the
+/// fingers (or wheel) moving up or away grow it, down shrinks it, whether or
+/// not the device scrolls "naturally".
+pub fn resize_notches(frame: &AxisFrame) -> f64 {
+    let vertical = frame.axis.1 != 0.0 || frame.v120.is_some_and(|(_, v120)| v120 != 0);
+    let direction = if vertical {
+        frame.relative_direction.1
+    } else {
+        frame.relative_direction.0
+    };
+    let notches = scroll_notches(frame);
+    match direction {
+        AxisRelativeDirection::Inverted => notches,
+        AxisRelativeDirection::Identical => -notches,
     }
 }
 
@@ -663,7 +679,7 @@ impl MeniscusState {
                 || tiny
                 || self.bindings.modifier_held(self.mods());
             if resize {
-                let notches = scroll_notches(&frame);
+                let notches = resize_notches(&frame);
                 if notches != 0.0 {
                     self.desk.resize_by_notches(hit.id, notches);
                     self.needs_redraw = true;
@@ -674,5 +690,39 @@ impl MeniscusState {
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::backend::input::{Axis, AxisRelativeDirection, AxisSource};
+    use smithay::input::pointer::AxisFrame;
+
+    use super::{resize_notches, scroll_notches};
+
+    fn finger(value: f64, direction: AxisRelativeDirection) -> AxisFrame {
+        AxisFrame::new(0)
+            .source(AxisSource::Finger)
+            .relative_direction(Axis::Vertical, direction)
+            .value(Axis::Vertical, value)
+    }
+
+    #[test]
+    fn fingers_up_grow_and_down_shrink_with_natural_scrolling() {
+        // Natural scrolling: fingers moving up scroll the content down (+).
+        let up = finger(15.0, AxisRelativeDirection::Inverted);
+        assert_eq!(resize_notches(&up), 1.0);
+        let down = finger(-15.0, AxisRelativeDirection::Inverted);
+        assert_eq!(resize_notches(&down), -1.0);
+    }
+
+    #[test]
+    fn wheel_up_grows_and_down_shrinks() {
+        let up = AxisFrame::new(0)
+            .source(AxisSource::Wheel)
+            .value(Axis::Vertical, -15.0)
+            .v120(Axis::Vertical, -120);
+        assert_eq!(resize_notches(&up), 1.0);
+        assert_eq!(scroll_notches(&up), -1.0, "the content scrolls up");
     }
 }

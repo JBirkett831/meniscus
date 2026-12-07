@@ -204,6 +204,7 @@ fn handle_input(state: &mut MeniscusState, event: InputEvent<WinitInput>) {
             let source = event.source();
             let mut frame = AxisFrame::new(event.time_msec()).source(source);
             for axis in [Axis::Horizontal, Axis::Vertical] {
+                frame = frame.relative_direction(axis, event.relative_direction(axis));
                 let v120 = event.amount_v120(axis);
                 let amount = event
                     .amount(axis)

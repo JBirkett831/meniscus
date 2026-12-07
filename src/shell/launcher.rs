@@ -331,8 +331,8 @@ impl MeniscusState {
     pub(crate) fn ring_scroll(&mut self, notches: f64) {
         if let Some(open) = self.launcher.as_mut() {
             let count = open.matches().len();
-            // Scrolling down (negative notches = shrink elsewhere) moves on.
-            open.ring.turn((-notches).round() as i64, count);
+            // Scrolling the content down moves on.
+            open.ring.turn(notches.round() as i64, count);
             self.needs_redraw = true;
         }
     }
