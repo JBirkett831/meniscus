@@ -35,11 +35,11 @@ pub const PUDDLE_MARGIN: f64 = 24.0;
 /// pointer (so what looks like water acts like water).
 pub const APP_EDGE: f64 = 0.3;
 /// The water ring's width, as a share of the content's shorter half-side...
-pub const RING_SHARE: f64 = 0.22;
+pub const RING_SHARE: f64 = 0.11;
 /// ...but never thinner than this...
-pub const MIN_RING: f64 = 3.0;
+pub const MIN_RING: f64 = 2.0;
 /// ...or wider than this, in logical px.
-pub const MAX_RING: f64 = 40.0;
+pub const MAX_RING: f64 = 20.0;
 
 /// Which part of a drop a point is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

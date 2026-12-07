@@ -120,9 +120,14 @@ impl MeniscusState {
             alpha,
             Kind::Unspecified,
         );
-        let clipped = app.into_iter().map(|e| match shaders {
-            Some(shaders) => shaders.clip(e, &shown, page, scale),
-            None => ClippedSurface::new(e, None, &shown, page, scale),
+        let root = smithay::backend::renderer::element::Id::from_wayland_resource(&surface);
+        let clipped = app.into_iter().map(|e| {
+            let main = smithay::backend::renderer::element::Element::id(&e) == &root;
+            let c = match shaders {
+                Some(shaders) => shaders.clip(e, &shown, page, scale),
+                None => ClippedSurface::new(e, None, &shown, page, scale),
+            };
+            if main { c.with_glass() } else { c }
         });
         if let Some(mini) = mini {
             // Live mini view: the app keeps its minimum size and is drawn

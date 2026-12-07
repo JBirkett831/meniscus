@@ -34,6 +34,9 @@ const WIRE_PIECE: f64 = 160.0;
 /// How wide the app's soft edge is, in ring widths. Matches FEATHER in
 /// shaders/common.glsl.
 const FEATHER: f64 = 0.6;
+/// How far the glass in the water ring blurs the app, in logical px (less on
+/// thin rings).
+const GLASS_BLUR: f64 = 6.0;
 
 smithay::backend::renderer::element::render_elements! {
     /// Everything meniscus draws.
@@ -107,6 +110,9 @@ impl DropShaders {
             include_str!("shaders/clip.frag"),
             &[
                 UniformName::new("to_drop", UniformType::Matrix3x3),
+                UniformName::new("from_drop", UniformType::Matrix3x3),
+                UniformName::new("ring", UniformType::_1f),
+                UniformName::new("blur", UniformType::_1f),
                 UniformName::new("half_size", UniformType::_2f),
                 UniformName::new("n", UniformType::_1f),
                 UniformName::new("px", UniformType::_1f),
@@ -383,6 +389,8 @@ struct Clip {
     half: (f64, f64),
     n: f64,
     feather: f64,
+    /// The water ring's width: the glass, where the app shows blurred.
+    ring: f64,
     scale: f64,
 }
 
@@ -394,6 +402,9 @@ pub struct ClippedSurface {
     inner: WaylandSurfaceRenderElement<GlesRenderer>,
     program: Option<GlesTexProgram>,
     clip: Clip,
+    /// Logical px the surface is drawn past its own edges, so its blurred
+    /// edge can fill the water ring (0 for subsurfaces and without the shader).
+    grow: f64,
 }
 
 impl ClippedSurface {
@@ -413,9 +424,25 @@ impl ClippedSurface {
                 half: (half.w, half.h),
                 n: drop.exponent(page),
                 feather: drop.ring() * FEATHER,
+                ring: drop.ring(),
                 scale,
             },
+            grow: 0.0,
         }
+    }
+
+    /// Let this (the app's main surface) spill into the water ring, where it
+    /// shows blurred and see-through: the glass between the app and the rim.
+    pub fn with_glass(mut self) -> Self {
+        if self.program.is_some() && self.inner.transform() == Transform::Normal {
+            self.grow = self.clip.ring + GLASS_BLUR;
+        }
+        self
+    }
+
+    /// `grow` in physical px at `scale`.
+    fn grow_px(&self, scale: Scale<f64>) -> i32 {
+        (self.grow * scale.x).ceil() as i32
     }
 
     /// Uniforms for the clip shader, for one draw of this surface's texture.
@@ -436,16 +463,19 @@ impl ClippedSurface {
                 dst.loc.y as f64 - self.clip.centre.1 * s,
             ))
             * to_dst;
-        let m: &[f64; 9] = to_drop.as_ref();
-        let matrix = m.map(|v| v as f32);
+        let from_drop = to_drop.invert()?;
+        let mat = |m: Matrix3<f64>| {
+            let m: &[f64; 9] = m.as_ref();
+            UniformValue::Matrix3x3 {
+                matrices: vec![m.map(|v| v as f32)],
+                transpose: false,
+            }
+        };
         Some(vec![
-            Uniform::new(
-                "to_drop",
-                UniformValue::Matrix3x3 {
-                    matrices: vec![matrix],
-                    transpose: false,
-                },
-            ),
+            Uniform::new("to_drop", mat(to_drop)),
+            Uniform::new("from_drop", mat(from_drop)),
+            Uniform::new("ring", self.clip.ring as f32),
+            Uniform::new("blur", GLASS_BLUR.min(self.clip.ring * 0.8).max(1.0) as f32),
             Uniform::new(
                 "half_size",
                 (self.clip.half.0 as f32, self.clip.half.1 as f32),
@@ -494,20 +524,49 @@ impl Element for ClippedSurface {
         self.inner.current_commit()
     }
     fn src(&self) -> Rectangle<f64, Buffer> {
-        self.inner.src()
+        let src = self.inner.src();
+        if self.grow == 0.0 {
+            return src;
+        }
+        // Grow by the same amount as the geometry, in buffer px.
+        let scale = Scale::from(self.clip.scale);
+        let geo = self.inner.geometry(scale);
+        let g = self.grow_px(scale) as f64;
+        let gx = g * src.size.w / geo.size.w.max(1) as f64;
+        let gy = g * src.size.h / geo.size.h.max(1) as f64;
+        Rectangle::new(
+            (src.loc.x - gx, src.loc.y - gy).into(),
+            (src.size.w + 2.0 * gx, src.size.h + 2.0 * gy).into(),
+        )
     }
     fn transform(&self) -> Transform {
         self.inner.transform()
     }
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.inner.geometry(scale)
+        let mut geo = self.inner.geometry(scale);
+        let g = self.grow_px(scale);
+        geo.loc -= (g, g).into();
+        geo.size += (2 * g, 2 * g).into();
+        geo
     }
     fn damage_since(
         &self,
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.inner.damage_since(scale, commit)
+        let damage = self.inner.damage_since(scale, commit);
+        let g = self.grow_px(scale);
+        if g == 0 {
+            return damage;
+        }
+        // Moved into the grown rectangle, and spread by the blur's reach.
+        damage
+            .into_iter()
+            .map(|mut r| {
+                r.size += (2 * g, 2 * g).into();
+                r
+            })
+            .collect()
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         if self.program.is_some() {
