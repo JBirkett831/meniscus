@@ -58,7 +58,9 @@ float shape_distance(vec2 p) {
 #define TAPS 16
 
 vec4 sample_at(vec2 tc) {
-    vec4 c = texture2D(tex, tc);
+    // Clamp by hand: the texture may be set to repeat, and the glass would
+    // then show the app's opposite edge (its top row under a puddle).
+    vec4 c = texture2D(tex, clamp(tc, vec2(0.0), vec2(1.0)));
 #if defined(NO_ALPHA)
     c = vec4(c.rgb, 1.0);
 #endif
