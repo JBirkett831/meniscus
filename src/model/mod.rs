@@ -268,7 +268,8 @@ impl Page {
                 drop,
                 before_puddle: None,
                 full: false,
-                gadget: false,
+                // Coming from another page: only gadgets are round.
+                gadget: drop.round,
             }),
             None => return,
         }
@@ -602,13 +603,13 @@ impl Page {
 
     /// Step a drop along drop → puddle → full page → drop: spread it into a
     /// puddle in the middle of the page, then fill the page edge to edge,
-    /// then bring it back to the size it had.
+    /// then bring it back to the size it had. A gadget skips the full page.
     pub fn toggle_puddle(&mut self, id: WindowId) {
         let page = self.size;
         let Some(i) = self.index(id) else { return };
         let e = self.stack[i];
         match e.before_puddle {
-            Some(size) if e.full => {
+            Some(size) if e.full || e.gadget => {
                 self.stack[i].drop.content = size;
                 self.stack[i].before_puddle = None;
                 self.stack[i].full = false;
@@ -691,12 +692,12 @@ impl Page {
     }
 
     /// Fill the page edge to edge (an app asked for full screen), or go
-    /// back to the size it had before.
+    /// back to the size it had before. Gadgets never fill the page.
     pub fn set_full(&mut self, id: WindowId, on: bool) {
         let page = self.size;
         let Some(i) = self.index(id) else { return };
         let e = &mut self.stack[i];
-        if on && !e.full {
+        if on && !e.full && !e.gadget {
             e.before_puddle.get_or_insert(e.drop.content);
             e.drop = e
                 .drop
@@ -1125,6 +1126,22 @@ mod tests {
         assert!(!page.drop(WindowId(2)).unwrap().round);
         assert!(!page.link(WindowId(1), WindowId(2), WireKind::Opened));
         assert!(!page.link(WindowId(2), WindowId(1), WireKind::Opened));
+    }
+
+    #[test]
+    fn a_gadget_goes_drop_puddle_drop_and_never_fills_the_page() {
+        let mut page = Page::new(Size::new(1920.0, 1080.0));
+        page.add(WindowId(1), Size::new(300.0, 300.0));
+        page.set_gadget(WindowId(1));
+        let before = page.drop(WindowId(1)).unwrap().content;
+        page.toggle_puddle(WindowId(1));
+        assert!(page.drop(WindowId(1)).unwrap().content.w > before.w);
+        page.toggle_puddle(WindowId(1));
+        assert!(!page.is_full(WindowId(1)));
+        assert_eq!(page.drop(WindowId(1)).unwrap().content, before);
+        page.set_full(WindowId(1), true);
+        assert!(!page.is_full(WindowId(1)));
+        assert_eq!(page.drop(WindowId(1)).unwrap().content, before);
     }
 
     #[test]

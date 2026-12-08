@@ -620,6 +620,35 @@ mod tests {
     }
 
     #[test]
+    fn a_gadget_stays_a_gadget_on_another_page() {
+        let mut d = two();
+        d.add(
+            WindowId(1),
+            Size::new(300.0, 300.0),
+            Point::new(100.0, 100.0),
+        );
+        d.set_gadget(WindowId(1));
+        // Dragged onto the second monitor.
+        let before = d.drop(WindowId(1)).unwrap().centre;
+        d.move_by(WindowId(1), 1700.0 - before.x, 0.0);
+        assert_eq!(d.monitor_of(WindowId(1)), Some("DP-1"));
+        assert!(d.is_gadget(WindowId(1)));
+        // One opened there too; both go to the first page with the monitor.
+        d.add(
+            WindowId(2),
+            Size::new(300.0, 300.0),
+            Point::new(2600.0, 800.0),
+        );
+        d.set_gadget(WindowId(2));
+        d.remove_monitor("DP-1");
+        for id in [WindowId(1), WindowId(2)] {
+            assert_eq!(d.monitor_of(id), Some("eDP-1"));
+            assert!(d.is_gadget(id), "{id:?}");
+            assert!(d.drop(id).unwrap().round);
+        }
+    }
+
+    #[test]
     fn the_last_monitor_is_never_removed() {
         let mut d = Desk::single("main", HD);
         d.add(WindowId(1), APP, Point::new(10.0, 10.0));

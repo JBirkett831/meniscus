@@ -62,6 +62,25 @@ impl Subscriber {
     }
 }
 
+/// The socket file meniscus bound. Dropping it removes the file, unless
+/// someone else's socket has replaced it since.
+pub(crate) struct SocketFile {
+    path: std::path::PathBuf,
+    /// Device and inode of the file bound.
+    id: (u64, u64),
+}
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::symlink_metadata(&self.path)
+            && (m.dev(), m.ino()) == self.id
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Where a real session serves the motion socket: `$XDG_RUNTIME_DIR/meniscus-motion.sock`.
 pub fn default_path() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
@@ -89,6 +108,14 @@ impl MeniscusState {
             _ => {}
         }
         let listener = UnixListener::bind(path)?;
+        let bound = {
+            use std::os::unix::fs::MetadataExt;
+            let m = std::fs::symlink_metadata(path)?;
+            SocketFile {
+                path: path.to_path_buf(),
+                id: (m.dev(), m.ino()),
+            }
+        };
         listener.set_nonblocking(true)?;
         self.loop_handle
             .insert_source(
@@ -109,6 +136,7 @@ impl MeniscusState {
                 },
             )
             .map_err(|err| std::io::Error::other(err.to_string()))?;
+        self.motion_socket_file = Some(bound);
         tracing::info!(path = %path.display(), "motion socket listening");
         Ok(())
     }

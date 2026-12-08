@@ -199,6 +199,8 @@ pub struct MeniscusState {
     pub(crate) just_shown: Vec<WindowId>,
     /// Gadgets listening on the motion socket.
     pub(crate) motion_subscribers: Vec<motion_socket::Subscriber>,
+    /// The motion socket's file, removed when meniscus goes.
+    pub(crate) motion_socket_file: Option<motion_socket::SocketFile>,
 }
 
 impl MeniscusState {
@@ -358,6 +360,7 @@ impl MeniscusState {
             fake_now: None,
             just_shown: Vec::new(),
             motion_subscribers: Vec::new(),
+            motion_socket_file: None,
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -959,6 +962,13 @@ impl MeniscusState {
             tracing::info!(?app_id, ?first, "a second gadget: closing it");
             if let Some(t) = window.toplevel() {
                 t.send_close();
+                // Its wheel launch is used up, so no other window takes it.
+                if let Some(i) = self
+                    .surface_pid(t.wl_surface())
+                    .and_then(|pid| self.wheel_launch_of(pid))
+                {
+                    self.wheel_launches.remove(i);
+                }
             }
             self.restore(first);
             self.desk.focus(first);

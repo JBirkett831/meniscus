@@ -154,7 +154,8 @@ fn a_gadget_is_a_circle_even_as_a_puddle() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let _g = client.mapped_toplevel_with_app_id_sized(GADGET, 200, 200);
-    eventually(&meniscus, |s| s.page.focused() == Some(A));
+    let snap = eventually(&meniscus, |s| s.page.focused() == Some(A));
+    let before = snap.page.drop(A).unwrap().content.w;
     meniscus.key(KEY_LEFTALT, true);
     meniscus.key(KEY_F, true);
     meniscus.key(KEY_F, false);
@@ -163,6 +164,16 @@ fn a_gadget_is_a_circle_even_as_a_puddle() {
     let d = snap.page.drop(A).unwrap();
     assert!(d.round);
     assert_eq!(d.exponent(snap.page.size()), 2.0);
+
+    // A second Mod+F brings it back to its drop: a gadget never fills the page.
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.key(KEY_F, true);
+    meniscus.key(KEY_F, false);
+    meniscus.key(KEY_LEFTALT, false);
+    let snap = meniscus.snapshot();
+    assert!(!snap.page.is_full(A));
+    let w = snap.page.drop(A).unwrap().content.w;
+    assert!((w - before).abs() <= 1.0, "{w} vs {before}");
 }
 
 fn alt_m(meniscus: &Headless) {
@@ -431,4 +442,84 @@ fn a_gadget_chooses_its_own_first_size() {
     let _o = client.mapped_toplevel_with_app_id_sized("other.app", 220, 220);
     let (w, h) = client.state.configure_sizes[0];
     assert!(w > 0 && h > 0, "first configure {w}x{h}");
+}
+
+#[test]
+fn a_gadget_dragged_to_another_monitor_is_still_a_gadget() {
+    const SECOND: &str = "DP-1";
+    const X2: f64 = 1920.0;
+    let path = motion_socket("monitors");
+    let meniscus = Headless::start();
+    meniscus.add_monitor(SECOND, 2560, 1440, 2.0);
+    meniscus.serve_motion(path.clone());
+    let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut stream = std::io::BufReader::new(stream);
+    meniscus.pointer_motion(500.0, 500.0);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _g = client.mapped_toplevel_with_app_id(GADGET);
+    let snap = eventually(&meniscus, |s| s.desk.drop(A).is_some());
+    let c = snap.desk.drop(A).unwrap().centre;
+    // A plain drag over the edge onto the second monitor.
+    plain_drag(&meniscus, c, X2 + 300.0 - c.x, 0.0);
+    let snap = meniscus.snapshot();
+    assert_eq!(snap.desk.monitor_of(A), Some(SECOND));
+    assert!(snap.desk.is_gadget(A));
+
+    // There a plain drag still moves it…
+    let c = snap.desk.drop(A).unwrap().centre;
+    plain_drag(&meniscus, c, 200.0, 50.0);
+    let m = meniscus.snapshot().desk.drop(A).unwrap().centre;
+    assert!(
+        (m.x - c.x - 200.0).abs() <= 1.0 && (m.y - c.y - 50.0).abs() <= 1.0,
+        "{c:?} -> {m:?}"
+    );
+    // …and its motion comes in that page's own coordinates.
+    let line = read_until(&mut stream, std::time::Duration::from_secs(3), |f| {
+        (f[2] - (m.x - X2)).abs() <= 1.0 && (f[3] - m.y).abs() <= 1.0
+    });
+    assert!(line.is_some(), "no line at the page-local centre");
+}
+
+#[test]
+fn a_second_gauge_uses_up_its_wheel_launch() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _a = client.mapped_toplevel_with_app_id(GADGET);
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    // The wheel starts the gauge again; this process plays the new one.
+    meniscus.wheel_launch(std::process::id());
+    let c = client.mapped_toplevel_with_app_id(GADGET);
+    client.roundtrip();
+    assert!(client.state.closed.contains(&c.toplevel.id()));
+    let _b = client.mapped_toplevel();
+    // The closed gauge used up number 2.
+    let b = WindowId(3);
+    let snap = eventually(&meniscus, |s| s.page.drop(b).is_some());
+    assert!(snap.page.drop(b).is_some());
+    assert!(!snap.page.signal().linked(WindowId::WHEEL, b));
+}
+
+#[test]
+fn the_motion_socket_goes_when_meniscus_does() {
+    let path = motion_socket("gone");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let _ = meniscus.snapshot();
+    assert!(path.exists());
+    drop(meniscus);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_motion_socket_someone_else_took_over_is_left_alone() {
+    let path = motion_socket("taken");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let _ = meniscus.snapshot();
+    // Another meniscus replaced it.
+    std::fs::remove_file(&path).unwrap();
+    let _other = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    drop(meniscus);
+    assert!(path.exists());
 }

@@ -104,20 +104,9 @@ impl MeniscusState {
         if self.wheel_launches.is_empty() {
             return;
         }
-        let pid = self.window_pid(id);
-        let by_pid = pid.and_then(|pid| {
-            let mut current = pid;
-            for _ in 0..MAX_ANCESTORS {
-                if let Some(i) = self.wheel_launches.iter().position(|(p, _)| *p == current) {
-                    return Some(i);
-                }
-                current = parent_pid(current)?;
-                if current <= 1 {
-                    return None;
-                }
-            }
-            None
-        });
+        let by_pid = self
+            .window_pid(id)
+            .and_then(|pid| self.wheel_launch_of(pid));
         // A gadget only takes a launch that is truly its own.
         let pick = by_pid.or_else(|| {
             (!self.desk.is_gadget(id) && self.desk.partners(id).is_empty()).then_some(0)
@@ -206,11 +195,31 @@ impl MeniscusState {
     /// it can't be faked by the app).
     pub(crate) fn window_pid(&self, id: WindowId) -> Option<u32> {
         let surface = self.window(id)?.wl_surface()?.into_owned();
-        let client = surface.client()?;
-        client
+        self.surface_pid(&surface)
+    }
+
+    /// The process of the client behind a surface.
+    pub(crate) fn surface_pid(&self, surface: &WlSurface) -> Option<u32> {
+        surface
+            .client()?
             .get_credentials(&self.dh)
             .ok()
             .and_then(|c| u32::try_from(c.pid).ok())
+    }
+
+    /// The waiting wheel launch that started `pid` (or a parent of it).
+    pub(crate) fn wheel_launch_of(&self, pid: u32) -> Option<usize> {
+        let mut current = pid;
+        for _ in 0..MAX_ANCESTORS {
+            if let Some(i) = self.wheel_launches.iter().position(|(p, _)| *p == current) {
+                return Some(i);
+            }
+            current = parent_pid(current)?;
+            if current <= 1 {
+                return None;
+            }
+        }
+        None
     }
 
     /// A new window that no token linked: if an app on the page started its
