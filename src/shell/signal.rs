@@ -77,9 +77,9 @@ impl MeniscusState {
             .collect();
         self.pending_links
             .retain(|p| p.surface != surface && p.surface.is_alive());
-        if self.desk.is_gadget(id) {
-            // A gadget is never wired; only its wheel launch is used up, so
-            // no other window gets that wire.
+        if self.desk.is_gadget(id) || self.desk.is_settings(id) {
+            // A gadget or Settings is never wired; only its wheel launch is
+            // used up, so no other window gets that wire.
             self.link_to_wheel(id);
             return;
         }
@@ -109,13 +109,16 @@ impl MeniscusState {
             .and_then(|pid| self.wheel_launch_of(pid));
         // A gadget only takes a launch that is truly its own.
         let pick = by_pid.or_else(|| {
-            (!self.desk.is_gadget(id) && self.desk.partners(id).is_empty()).then_some(0)
+            (!self.desk.is_gadget(id)
+                && !self.desk.is_settings(id)
+                && self.desk.partners(id).is_empty())
+            .then_some(0)
         });
         let Some(i) = pick else {
             return;
         };
         self.wheel_launches.remove(i);
-        if self.desk.is_gadget(id) {
+        if self.desk.is_gadget(id) || self.desk.is_settings(id) {
             return;
         }
         if self.desk.link(WindowId::WHEEL, id, WireKind::Opened) {

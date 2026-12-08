@@ -55,6 +55,9 @@ impl MeniscusState {
     /// only just started falling) and the source is a drop on the page, the
     /// target lands beside it and a bead travels along their wire.
     pub(crate) fn start_travel(&mut self, source: WindowId, target: WindowId) {
+        if self.desk.is_settings(target) {
+            return;
+        }
         let Some(from) = self.desk.drop(source).map(|d| d.centre) else {
             return;
         };
@@ -85,6 +88,9 @@ impl MeniscusState {
     /// `id` was just opened from the wheel: unless it already moves, a bead
     /// runs out of the wheel along their wire and swells into the drop.
     pub(crate) fn start_launch(&mut self, id: WindowId) {
+        if self.desk.is_settings(id) {
+            return;
+        }
         let Some(from) = self.desk.wheel_point() else {
             return;
         };
@@ -103,7 +109,8 @@ impl MeniscusState {
         }
     }
 
-    /// A window is leaving the page: its drop plays Close as a ghost.
+    /// A window is leaving the page: its drop plays Close as a ghost
+    /// (Settings shrinks back into the corner bead instead).
     pub(crate) fn start_close(&mut self, id: WindowId) {
         self.motions.remove(&id);
         if !self.motion_enabled {
@@ -111,15 +118,35 @@ impl MeniscusState {
         }
         if let (Some(drop), Some(page)) = (self.desk.drop(id), self.desk.size_of(id)) {
             let now = self.motion_now();
+            let kind = if self.desk.is_settings(id) {
+                MotionKind::PutAway {
+                    to: self.desk.corner_bead_point(),
+                }
+            } else {
+                MotionKind::Close
+            };
             self.ghosts.retain(|g| g.window != Some(id));
             self.ghosts.push(Ghost {
                 drop,
                 page,
-                motion: Motion::new(MotionKind::Close, now),
+                motion: Motion::new(kind, now),
                 window: None,
             });
             self.needs_redraw = true;
         }
+    }
+
+    /// Settings just showed: it swells out of the corner bead (instead of
+    /// falling).
+    pub(crate) fn start_settings_open(&mut self, id: WindowId) {
+        if !self.motion_enabled {
+            return;
+        }
+        let now = self.motion_now();
+        let from = self.desk.corner_bead_point();
+        self.motions
+            .insert(id, Motion::new(MotionKind::Restore { from }, now));
+        self.needs_redraw = true;
     }
 
     /// `id` was just put away from `drop`: it shrinks into its bead.

@@ -352,6 +352,7 @@ impl MeniscusState {
                 }
             }
             Action::ReopenClosed => self.reopen_closed(),
+            Action::OpenSettings => self.open_settings(),
             Action::Quit => self.quit(),
         }
     }
@@ -687,6 +688,18 @@ impl MeniscusState {
             {
                 self.input.focus_only.insert(button);
                 self.open_ring();
+                return;
+            }
+            // The Settings bead in the bottom-right corner (not under an app).
+            if self.desk.corner_bead_at(p)
+                && self
+                    .hit(self.input.pointer)
+                    .is_none_or(|h| h.surface.is_none())
+            {
+                if button == BTN_LEFT {
+                    self.open_settings();
+                }
+                self.input.focus_only.insert(button);
                 return;
             }
             if let Some(bead) = self.desk.bead_at(p) {

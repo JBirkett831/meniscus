@@ -59,7 +59,7 @@ use smithay::{
 
 use crate::model::{
     Page, Point, Region, Size, WindowId,
-    bindings::{Bindings, is_gadget, is_hidden_helper},
+    bindings::{Bindings, is_gadget, is_hidden_helper, is_settings_app},
     desk::Desk,
     view,
 };
@@ -144,6 +144,8 @@ pub struct MeniscusState {
     /// Apps started from the wheel whose window hasn't shown yet: process id
     /// and when.
     pub(crate) wheel_launches: Vec<(u32, std::time::Instant)>,
+    /// When Settings was last started from the corner, until its window shows.
+    pub(crate) settings_launch: Option<std::time::Instant>,
     /// Each monitor's backdrop for the frosted glass, and what it was drawn from.
     pub(crate) backdrops: HashMap<String, (render::BackdropKey, drops::Backdrop)>,
 
@@ -330,6 +332,7 @@ impl MeniscusState {
             wire_cache: HashMap::new(),
             backdrops: HashMap::new(),
             wheel_launches: Vec::new(),
+            settings_launch: None,
             input: input::InputState::default(),
             pending_links: Vec::new(),
             launcher: None,
@@ -929,6 +932,31 @@ impl MeniscusState {
         }
     }
 
+    /// The corner bead (or Mod+,): bring Settings back or forward, or start
+    /// it (once: not again while it is still starting).
+    pub fn open_settings(&mut self) {
+        /// How long a start from the corner is waited for.
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+        if let Some(id) = self.desk.settings_window() {
+            if self.desk.is_away(id) {
+                self.restore(id);
+            } else {
+                self.desk.focus(id);
+                self.sync_focus();
+                self.needs_redraw = true;
+                let time = self.now_ms();
+                self.refresh_pointer_focus(time);
+            }
+            return;
+        }
+        if self.settings_launch.is_some_and(|at| at.elapsed() < WAIT) {
+            return;
+        }
+        tracing::info!("starting Settings from the corner");
+        self.spawn(&["safyre-settings".to_string()]);
+        self.settings_launch = Some(std::time::Instant::now());
+    }
+
     /// Bring a bead back as its drop, where it was, on top and focused.
     pub fn restore(&mut self, id: WindowId) {
         let from = self.desk.bead_position(id);
@@ -1027,6 +1055,12 @@ impl MeniscusState {
         let gadget = app_id.as_deref().is_some_and(is_gadget);
         if gadget {
             self.desk.set_gadget(id);
+        }
+        // The first Settings window is the one in the corner bead.
+        if app_id.as_deref().is_some_and(is_settings_app) && self.desk.settings_window().is_none() {
+            self.desk.set_settings(id);
+            self.settings_launch = None;
+            self.start_settings_open(id);
         }
         self.recall_drop(id, app_id);
         if gadget {

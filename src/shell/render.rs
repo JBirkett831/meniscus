@@ -21,7 +21,7 @@ use super::{
     MeniscusState,
     drops::{BACKDROP_DENSITY, Backdrop, ClippedSurface, DropShaders, MeniscusElement},
 };
-use crate::model::{Drop, Point, Size, WindowId, motion::Look};
+use crate::model::{CORNER_BEAD_SCALE, Drop, Point, Size, WindowId, motion::Look};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art). The
 /// settings' `background` replaces it: see `MeniscusState::page_colour`.
@@ -494,7 +494,30 @@ impl MeniscusState {
         }
         // Then beads (on the page, so hidden under a full drop).
         if let (Some(shaders), None) = (&shaders, cover) {
+            // The Settings bead, always there in the first page's corner
+            // (Settings put away is drawn as this bead, not as its own).
+            if self.desk.monitors().first().is_some_and(|m| m.name == name) {
+                let p = at(self.desk.corner_bead_point());
+                elements.push(MeniscusElement::Shader(shaders.bead(
+                    p,
+                    CORNER_BEAD_SCALE,
+                    scale,
+                )));
+                if let Some(backdrop) = &backdrop {
+                    elements.push(MeniscusElement::Frost(shaders.bead_frost(
+                        backdrop,
+                        p,
+                        CORNER_BEAD_SCALE,
+                        scale,
+                    )));
+                }
+            }
             for id in self.desk.beads() {
+                // On the first page Settings is the corner bead itself.
+                let first = self.desk.monitors().first().map(|m| m.name.as_str());
+                if self.desk.is_settings(id) && self.desk.monitor_of(id) == first {
+                    continue;
+                }
                 // Not while shrinking into it or waiting to appear; on its
                 // way out of its drop while appearing.
                 if let Some(p) = self.bead_shown_at(id) {

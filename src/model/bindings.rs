@@ -42,6 +42,8 @@ pub enum Action {
     Focus(Direction),
     /// Start the most recently closed app again.
     ReopenClosed,
+    /// Open Settings out of the corner bead (or bring it forward).
+    OpenSettings,
     Quit,
 }
 
@@ -55,6 +57,7 @@ pub mod keysym {
     pub const C: u32 = 0x0063;
     pub const V: u32 = 0x0076;
     pub const SPACE: u32 = 0x0020;
+    pub const COMMA: u32 = 0x002c;
     pub const LEFT: u32 = 0xff51;
     pub const UP: u32 = 0xff52;
     pub const RIGHT: u32 = 0xff53;
@@ -179,6 +182,13 @@ const SHORTCUTS: &[Shortcut] = &[
         "Space",
         Action::ToggleRing,
         "Open or close the app ring",
+    ),
+    shortcut(
+        false,
+        keysym::COMMA,
+        ",",
+        Action::OpenSettings,
+        "Open Settings",
     ),
     shortcut(
         false,
@@ -347,6 +357,20 @@ mod tests {
         assert!(!is_terminal("firefox"));
         assert!(is_hidden_helper("xwaylandvideobridge"));
         assert!(is_settings_app("safyre-settings"));
+        let logo = Mods {
+            logo: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            Bindings::new(Modifier::Super).action(logo, keysym::COMMA),
+            Some(Action::OpenSettings)
+        );
+        assert!(
+            Bindings::new(Modifier::Super)
+                .list()
+                .iter()
+                .any(|(keys, _)| keys == "Super+,")
+        );
         assert!(!is_settings_app("systemsettings"));
         assert!(!is_hidden_helper("firefox"));
         assert!(is_gadget("safyre-battery"));
