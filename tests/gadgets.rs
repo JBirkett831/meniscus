@@ -573,7 +573,7 @@ fn shape_request_turns_on_shape_lines() {
     let mut client = Client::connect(&meniscus);
     let _seat = client.bind_seat();
     // A normal window first, then a gadget: in mapping order 0 and 1.
-    let _a = client.mapped_toplevel();
+    let a_window = client.mapped_toplevel();
     let _g = client.mapped_toplevel_with_app_id(GADGET);
     let snap = eventually(&meniscus, |s| {
         s.page.drop(A).is_some() && s.page.drop(B).is_some() && !s.animating
@@ -621,4 +621,26 @@ fn shape_request_turns_on_shape_lines() {
         assert_eq!(fields.len(), 5, "{line:?}");
         assert_eq!(fields[0], 0.0, "{line:?}");
     }
+    // A dialog (a toplevel with a parent) gets no number and no shape
+    // lines, so the next plain window is still number 2.
+    let dialog = client.unmapped_toplevel();
+    dialog.toplevel.set_parent(Some(&a_window.toplevel));
+    client.attach_buffer(&dialog.surface, common::WIN_W, common::WIN_H);
+    let _d = client.mapped_toplevel();
+    eventually(&meniscus, |s| {
+        s.page.drop(WindowId(4)).is_some() && !s.animating
+    });
+    let mut lines = Vec::new();
+    read_line_until(&mut asker, std::time::Duration::from_millis(500), |l| {
+        lines.push(l.to_string());
+        false
+    });
+    assert!(
+        lines.iter().any(|l| l.starts_with("shape 2 ")),
+        "no shape line for the window after the dialog: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("shape 3 ")),
+        "the dialog was numbered: {lines:?}"
+    );
 }

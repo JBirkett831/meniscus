@@ -27,12 +27,16 @@ const MAX_READ: usize = 4 * 1024;
 /// Longest line a connection may send; longer ones are ignored.
 const MAX_LINE: usize = 64;
 
-/// A window this frame: its process, whether it is a gadget, its centre on
-/// its page and diameter, and its outline in its app's surface px.
+/// A window this frame: its process, whether it is a gadget or a dialog,
+/// its centre on its page and diameter, and its outline in its app's
+/// surface px.
 struct Shown {
     id: WindowId,
     pid: Option<u32>,
     gadget: bool,
+    /// Has a parent (a dialog): never numbered for shape, so toolkit
+    /// dialogs an app doesn't count don't shift its windows' numbers.
+    child: bool,
     circle: Option<(Point, f64)>,
     outline: Option<(f64, f64, f64)>,
 }
@@ -244,6 +248,10 @@ impl MeniscusState {
                     id,
                     pid: self.window_pid(id),
                     gadget,
+                    child: self
+                        .window(id)
+                        .and_then(|w| w.toplevel().and_then(|t| t.parent()))
+                        .is_some(),
                     circle: if gadget { self.page_circle(id) } else { None },
                     outline: if any_shape {
                         self.surface_outline(id)
@@ -256,9 +264,10 @@ impl MeniscusState {
             .collect();
         shown.sort_by_key(|w| w.id);
         subscribers.retain_mut(|s| {
-            // A subscriber's windows: its gadgets, or all of them if it
-            // asked for shape.
-            let mine = |w: &Shown| w.pid == Some(s.pid) && (w.gadget || s.wants_shape);
+            // A subscriber's windows: its gadgets, and if it asked for
+            // shape all its windows without a parent.
+            let mine =
+                |w: &Shown| w.pid == Some(s.pid) && (w.gadget || (s.wants_shape && !w.child));
             // Windows that went away are forgotten, their numbers not reused.
             let gone: Vec<WindowId> = s
                 .numbers
@@ -283,6 +292,7 @@ impl MeniscusState {
                     drops.push((number, centre, diameter));
                 }
                 if s.wants_shape
+                    && !w.child
                     && let Some((a, b, n)) = w.outline
                 {
                     shapes.push((number, a, b, n));
