@@ -31,6 +31,8 @@ pub struct Args {
     /// Be the whole login session (X11, notifications, idle locking...).
     /// Only on the hardware backend.
     pub session: bool,
+    /// Print the shortcuts (`keys<TAB>what it does`) and stop.
+    pub list_bindings: bool,
 }
 
 /// Parse arguments (without the program name).
@@ -44,6 +46,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut shot_after = None;
     let mut at = 300;
     let mut session = false;
+    let mut list_bindings = false;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -68,6 +71,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                     .ok_or("--scale needs a positive number")?
             }
             "--session" => session = true,
+            "--list-bindings" => list_bindings = true,
             "--at" => {
                 at = iter
                     .next()
@@ -110,11 +114,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         shot_after,
         at,
         session,
+        list_bindings,
     })
 }
 
 pub fn usage() -> String {
     "usage: meniscus [--backend winit|tty] [--session] [[--] <command to start>]\n       \
+     meniscus --list-bindings\n       \
      meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES] [--at MS]\n       \
      meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
         .into()
@@ -163,6 +169,12 @@ mod tests {
         );
         assert!(p(&["--scale", "0"]).is_err());
         assert!(p(&["--bench", "lots"]).is_err());
+    }
+
+    #[test]
+    fn list_bindings_is_a_flag() {
+        assert!(p(&["--list-bindings"]).unwrap().list_bindings);
+        assert!(!p(&[]).unwrap().list_bindings);
     }
 
     #[test]

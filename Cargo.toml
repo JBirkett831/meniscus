@@ -18,6 +18,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fontdue = "0.9.5"
 drm-ffi = "0.9"
 rustix = { version = "1", features = ["net"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 
 [dev-dependencies]
 wayland-client = "0.31"

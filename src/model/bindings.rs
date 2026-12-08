@@ -127,6 +127,117 @@ pub fn media_command(keysym: u32) -> Option<&'static [&'static str]> {
     })
 }
 
+/// One meniscus shortcut: the meniscus modifier, maybe Shift, and a key.
+struct Shortcut {
+    shift: bool,
+    key: u32,
+    /// The key as people call it.
+    name: &'static str,
+    action: Action,
+    what: &'static str,
+}
+
+const fn shortcut(
+    shift: bool,
+    key: u32,
+    name: &'static str,
+    action: Action,
+    what: &'static str,
+) -> Shortcut {
+    Shortcut {
+        shift,
+        key,
+        name,
+        action,
+        what,
+    }
+}
+
+/// meniscus's shortcuts (with its modifier held).
+const SHORTCUTS: &[Shortcut] = &[
+    shortcut(
+        false,
+        keysym::RETURN,
+        "Enter",
+        Action::SpawnTerminal,
+        "Open a terminal",
+    ),
+    shortcut(
+        false,
+        keysym::SPACE,
+        "Space",
+        Action::ToggleRing,
+        "Open or close the app ring",
+    ),
+    shortcut(
+        false,
+        keysym::Q,
+        "Q",
+        Action::CloseFocused,
+        "Close the drop",
+    ),
+    shortcut(
+        false,
+        keysym::F,
+        "F",
+        Action::TogglePuddle,
+        "Spread the drop into a puddle, or back",
+    ),
+    shortcut(
+        false,
+        keysym::M,
+        "M",
+        Action::PutAway,
+        "Put the drop away as a bead",
+    ),
+    shortcut(
+        false,
+        keysym::LEFT,
+        "Left",
+        Action::Focus(Direction::Left),
+        "Go to the drop on the left",
+    ),
+    shortcut(
+        false,
+        keysym::RIGHT,
+        "Right",
+        Action::Focus(Direction::Right),
+        "Go to the drop on the right",
+    ),
+    shortcut(
+        false,
+        keysym::UP,
+        "Up",
+        Action::Focus(Direction::Up),
+        "Go to the drop above",
+    ),
+    shortcut(
+        false,
+        keysym::DOWN,
+        "Down",
+        Action::Focus(Direction::Down),
+        "Go to the drop below",
+    ),
+    shortcut(
+        true,
+        keysym::T,
+        "T",
+        Action::ReopenClosed,
+        "Open the last closed app again",
+    ),
+    shortcut(true, keysym::E, "E", Action::Quit, "Log out"),
+];
+
+/// Keys that work without the meniscus modifier.
+const OTHER_KEYS: &[(&str, &str)] = &[
+    ("Ctrl+Alt+F1…F12", "Switch to a text console"),
+    ("Power", "Sleep"),
+    ("Volume keys", "Change the volume, or mute"),
+    ("Brightness keys", "Change the screen brightness"),
+    ("Keyboard light keys", "Change the keyboard light"),
+    ("Play, Next, Previous", "Control music and videos"),
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct Bindings {
     modifier: Modifier,
@@ -161,26 +272,59 @@ impl Bindings {
             0x41..=0x5a => keysym + 0x20,
             k => k,
         };
-        match (mods.shift, key) {
-            (false, keysym::RETURN) => Some(Action::SpawnTerminal),
-            (false, keysym::Q) => Some(Action::CloseFocused),
-            (false, keysym::F) => Some(Action::TogglePuddle),
-            (false, keysym::M) => Some(Action::PutAway),
-            (false, keysym::SPACE) => Some(Action::ToggleRing),
-            (false, keysym::LEFT) => Some(Action::Focus(Direction::Left)),
-            (false, keysym::RIGHT) => Some(Action::Focus(Direction::Right)),
-            (false, keysym::UP) => Some(Action::Focus(Direction::Up)),
-            (false, keysym::DOWN) => Some(Action::Focus(Direction::Down)),
-            (true, keysym::E) => Some(Action::Quit),
-            (true, keysym::T) => Some(Action::ReopenClosed),
-            _ => None,
-        }
+        SHORTCUTS
+            .iter()
+            .find(|s| s.shift == mods.shift && s.key == key)
+            .map(|s| s.action)
+    }
+
+    /// Every shortcut for people to read: (`Super+Enter`, what it does),
+    /// meniscus's own first, then the keys that always work.
+    pub fn list(&self) -> Vec<(String, &'static str)> {
+        let m = match self.modifier {
+            Modifier::Alt => "Alt",
+            Modifier::Super => "Super",
+        };
+        let mut out: Vec<(String, &'static str)> = SHORTCUTS
+            .iter()
+            .map(|s| {
+                let shift = if s.shift { "Shift+" } else { "" };
+                (format!("{m}+{shift}{}", s.name), s.what)
+            })
+            .collect();
+        out.push((format!("{m}+C"), "Copy"));
+        out.push((format!("{m}+V"), "Paste"));
+        out.extend(OTHER_KEYS.iter().map(|(k, w)| (k.to_string(), *w)));
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_matches_what_the_keys_do() {
+        let b = Bindings::new(Modifier::Super);
+        let list = b.list();
+        assert_eq!(list[0], ("Super+Enter".to_string(), "Open a terminal"));
+        assert!(list.iter().any(|(k, _)| k == "Super+Shift+T"));
+        assert!(list.iter().all(|(k, w)| !k.is_empty() && !w.is_empty()));
+        assert!(
+            list.iter()
+                .all(|(k, w)| !k.contains('\t') && !w.contains('\t'))
+        );
+        for s in SHORTCUTS {
+            let mods = Mods {
+                logo: true,
+                shift: s.shift,
+                ..Mods::default()
+            };
+            assert_eq!(b.action(mods, s.key), Some(s.action), "{}", s.name);
+        }
+        let alt = Bindings::new(Modifier::Alt).list();
+        assert_eq!(alt[0].0, "Alt+Enter");
+    }
 
     #[test]
     fn clipboard_keys() {

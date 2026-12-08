@@ -13,6 +13,15 @@ fn main() {
         }
     };
 
+    if args.list_bindings {
+        let bindings =
+            meniscus::model::bindings::Bindings::new(meniscus::model::bindings::Modifier::Super);
+        for (keys, what) in bindings.list() {
+            println!("{keys}\t{what}");
+        }
+        return;
+    }
+
     // Log level comes from RUST_LOG, e.g. RUST_LOG=debug. Default: info.
     // On the real screen the console can't show logs, so they go to a file.
     // On the real screen also keep libseat's own messages: they say why the
