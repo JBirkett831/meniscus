@@ -52,7 +52,12 @@ use smithay::{
     },
 };
 
-use crate::model::{Page, Point, Region, Size, WindowId, bindings::Bindings, desk::Desk, view};
+use crate::model::{
+    Page, Point, Region, Size, WindowId,
+    bindings::{Bindings, is_gadget},
+    desk::Desk,
+    view,
+};
 
 /// Checks that the renderer can use a GPU buffer an app offers.
 pub type DmabufImporter = Box<dyn FnMut(&smithay::backend::allocator::dmabuf::Dmabuf) -> bool>;
@@ -939,7 +944,15 @@ impl MeniscusState {
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
         self.note_for_reopen(id, app_id.clone());
+        let gadget = app_id.as_deref().is_some_and(is_gadget);
+        if gadget {
+            self.desk.set_gadget(id);
+        }
         self.recall_drop(id, app_id);
+        if gadget {
+            // Its size is remembered, its place never: the top-left corner.
+            self.desk.place_top_left(id);
+        }
         // Its page size keeps this shape from now on, whatever the app
         // answers (see `layout_size`).
         let aspect = self.desk.drop(id).map(|d| d.aspect());

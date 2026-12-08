@@ -238,6 +238,16 @@ impl Page {
         self.place(id, found);
     }
 
+    /// Put a window's drop (keeping its size) at the nearest free spot to the
+    /// top-left corner of the page: on top, focused, never over another drop.
+    pub fn place_top_left(&mut self, id: WindowId) {
+        let Some(drop) = self.drop(id) else { return };
+        let found = self.find_free(id, drop, |half| {
+            vec![Point::new(PLACE_GAP + half.w, PLACE_GAP + half.h)]
+        });
+        self.place(id, found);
+    }
+
     /// Put a window's drop exactly here (on top, focused), or move an existing
     /// one there. The drop is kept within reach, like any other.
     pub fn place(&mut self, id: WindowId, drop: Drop) {
@@ -1114,6 +1124,26 @@ mod tests {
         assert!(!page.drop(WindowId(2)).unwrap().round);
         assert!(!page.link(WindowId(1), WindowId(2), WireKind::Opened));
         assert!(!page.link(WindowId(2), WindowId(1), WireKind::Opened));
+    }
+
+    #[test]
+    fn a_remembered_drop_placed_for_a_gadget_comes_out_round() {
+        let mut page = Page::new(Size::new(1920.0, 1080.0));
+        page.add(WindowId(1), Size::new(400.0, 400.0));
+        page.set_gadget(WindowId(1));
+        // As memory recall produces it: not round.
+        let remembered = Drop::new(Point::new(900.0, 500.0), Size::new(300.0, 300.0));
+        assert!(!remembered.round);
+        page.place_free(WindowId(1), remembered);
+        page.place_top_left(WindowId(1));
+        let d = page.drop(WindowId(1)).unwrap();
+        assert!(d.round);
+        assert!(
+            (d.content.w - 300.0).abs() < 1.0,
+            "keeps the remembered size"
+        );
+        let (o, _) = d.bounds(page.size());
+        assert!(o.x <= PLACE_GAP + 1.0 && o.y <= PLACE_GAP + 1.0, "{o:?}");
     }
 
     #[test]

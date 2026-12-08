@@ -71,10 +71,14 @@ impl MeniscusState {
         // On the monitor it was on, if that is still here; else the one
         // under the pointer.
         let pointer = crate::shell::from_spoint(self.input.pointer);
-        let monitor = self
-            .memory
-            .memory
-            .monitor(&app_id)
+        // (A gadget always opens under the pointer, and only its size is
+        // kept: the caller puts it top-left.)
+        let remembered = if self.desk.is_gadget(id) {
+            None
+        } else {
+            self.memory.memory.monitor(&app_id)
+        };
+        let monitor = remembered
             .filter(|m| self.desk.page(m).is_some())
             .or_else(|| self.desk.monitor_at(pointer))
             .map(str::to_string);

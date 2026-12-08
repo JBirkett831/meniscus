@@ -132,6 +132,13 @@ impl Desk {
         }
     }
 
+    pub fn place_top_left(&mut self, id: WindowId) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.place_top_left(id);
+            self.active = i;
+        }
+    }
+
     pub fn is_gadget(&self, id: WindowId) -> bool {
         self.index_of(id)
             .is_some_and(|i| self.monitors[i].page.is_gadget(id))

@@ -77,6 +77,12 @@ impl MeniscusState {
             .collect();
         self.pending_links
             .retain(|p| p.surface != surface && p.surface.is_alive());
+        if self.desk.is_gadget(id) {
+            // A gadget is never wired; only its wheel launch is used up, so
+            // no other window gets that wire.
+            self.link_to_wheel(id);
+            return;
+        }
         for source in waiting {
             self.link_and_focus(source, id, WireKind::Opened);
         }
@@ -117,6 +123,9 @@ impl MeniscusState {
             return;
         };
         self.wheel_launches.remove(i);
+        if self.desk.is_gadget(id) {
+            return;
+        }
         if self.desk.link(WindowId::WHEEL, id, WireKind::Opened) {
             tracing::info!(?id, "opened from the wheel");
             self.start_launch(id);
@@ -141,7 +150,8 @@ impl MeniscusState {
         if self.desk.link(source, target, kind) {
             tracing::info!(?source, ?target, "wired");
         }
-        if kind == WireKind::Opened {
+        if kind == WireKind::Opened && !self.desk.is_gadget(source) && !self.desk.is_gadget(target)
+        {
             self.start_travel(source, target);
         }
         if self.desk.is_away(target) {
