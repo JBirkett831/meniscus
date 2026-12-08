@@ -43,8 +43,8 @@ use smithay::{
     input::pointer::AxisFrame,
     reexports::{
         calloop::EventLoop,
-        drm::control::{Device as ControlDevice, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        drm::control::{Device as ControlDevice, ModeFlags, ModeTypeFlags, connector, crtc},
+        input::{Device as InputDevice, Libinput},
         rustix::fs::OFlags,
         wayland_server::Display,
     },
@@ -53,8 +53,12 @@ use smithay::{
 
 use crate::{
     cli::Args,
-    model::bindings::{Bindings, Modifier},
-    shell::{MeniscusState, drops::MeniscusElement, render::PAGE},
+    model::{
+        bindings::{Bindings, Modifier},
+        outputs::{OutputReport, edid_names},
+        settings::{self, Settings},
+    },
+    shell::{MeniscusState, drops::MeniscusElement, settings::HardwareOutput},
 };
 
 type Drm =
@@ -288,6 +292,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }));
     }
 
+    // The owner's settings first: they say which monitors to light, and how.
+    state.watch_settings();
+    let mut settings_applied = state.settings_version;
+
     // Every connected monitor, the built-in one first (it is the first
     // page, where the launcher ring and notifications live).
     let screens: Rc<RefCell<Vec<Screen>>> = Rc::new(RefCell::new(Vec::new()));
@@ -302,6 +310,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     if screens.borrow().is_empty() {
         return Err("could not light up any monitor".into());
+    }
+    report_outputs(&mut state, &monitors, &screens.borrow());
+    if let Some(path) = crate::shell::settings::outputs_path() {
+        state.publish_outputs_to(path);
     }
     let active = Rc::new(RefCell::new(true));
     // Time to draw each shown frame (CPU side, with the GL calls), logged
@@ -358,9 +370,23 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         .udev_assign_seat(&seat)
         .map_err(|()| "libinput could not use the seat")?;
     let input = LibinputInputBackend::new(libinput.clone());
-    event_loop
-        .handle()
-        .insert_source(input, |event, _, state| handle_input(state, event))?;
+    // Every input device, to apply changed settings to.
+    let devices: Rc<RefCell<Vec<InputDevice>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let devices = devices.clone();
+        event_loop
+            .handle()
+            .insert_source(input, move |event, _, state| match event {
+                InputEvent::DeviceAdded { mut device } => {
+                    configure_device(&mut device, &state.settings);
+                    devices.borrow_mut().push(device);
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    devices.borrow_mut().retain(|d| *d != device);
+                }
+                event => handle_input(state, event),
+            })?;
+    }
 
     if args.session {
         state.start_session(false);
@@ -415,6 +441,19 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         if !*active.borrow() {
             continue;
         }
+        // The monitor or input settings changed.
+        if state.settings_version != settings_applied {
+            settings_applied = state.settings_version;
+            for device in devices.borrow_mut().iter_mut() {
+                configure_device(device, &state.settings);
+            }
+            reconfigure(
+                &mut state,
+                &mut manager.borrow_mut(),
+                &mut renderer.borrow_mut(),
+                &mut screens.borrow_mut(),
+            );
+        }
         if state.needs_redraw {
             for screen in screens.borrow_mut().iter_mut() {
                 screen.dirty = true;
@@ -435,10 +474,11 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             {
                 let started = Instant::now();
                 let elements = state.render_monitor(renderer, &screen.name, screen.scale);
+                let colour = state.page_colour();
                 let result =
                     screen
                         .output
-                        .render_frame(renderer, &elements, PAGE, FrameFlags::DEFAULT);
+                        .render_frame(renderer, &elements, colour, FrameFlags::DEFAULT);
                 match result {
                     Ok(frame) if !frame.is_empty => match screen.output.queue_frame(()) {
                         Ok(()) => {
@@ -518,6 +558,8 @@ struct Screen {
     /// Its output's name (the first monitor's is the session's first output).
     name: String,
     connector: connector::Handle,
+    /// The mode it shows.
+    mode: smithay::reexports::drm::control::Mode,
     crtc: crtc::Handle,
     scale: f64,
     output: Drm,
@@ -530,14 +572,101 @@ struct Screen {
     connected: bool,
 }
 
-/// A connected monitor: its connector and name, its preferred mode, its
-/// physical size (mm) and the CRTCs that can drive it.
+/// A connected monitor: its connector and name, its preferred mode and
+/// all its modes, its physical size (mm), maker and model, and the CRTCs
+/// that can drive it.
 struct Monitor {
     connector: connector::Handle,
     name: String,
     mode: smithay::reexports::drm::control::Mode,
+    modes: Vec<smithay::reexports::drm::control::Mode>,
     size_mm: (u32, u32),
+    make: String,
+    model: String,
     crtcs: Vec<crtc::Handle>,
+}
+
+/// A DRM mode as settings.toml and outputs.json spell it.
+fn mode_name(m: &smithay::reexports::drm::control::Mode) -> settings::Mode {
+    let (w, h) = m.size();
+    let flags = m.flags();
+    settings::Mode::from_timings(
+        (w as u32, h as u32),
+        m.clock(),
+        m.hsync().2 as u32,
+        m.vsync().2 as u32,
+        flags.contains(ModeFlags::INTERLACE),
+        flags.contains(ModeFlags::DBLSCAN),
+    )
+}
+
+/// The mode the settings ask `monitor` to show, else its preferred one.
+fn wanted_mode(
+    monitor: &Monitor,
+    display: &settings::Display,
+) -> smithay::reexports::drm::control::Mode {
+    let Some(want) = display.mode else {
+        return monitor.mode;
+    };
+    match monitor.modes.iter().find(|m| mode_name(m) == want) {
+        Some(m) => *m,
+        None => {
+            tracing::warn!(
+                monitor = monitor.name,
+                mode = %want,
+                "the settings ask for a mode this monitor doesn't have; using its preferred one"
+            );
+            monitor.mode
+        }
+    }
+}
+
+/// The scale the settings give `monitor` showing `mode`, else one that
+/// suits its pixel density.
+fn wanted_scale(
+    monitor: &Monitor,
+    mode: &smithay::reexports::drm::control::Mode,
+    display: &settings::Display,
+) -> f64 {
+    display
+        .scale
+        .unwrap_or_else(|| pick_scale(mode.size().0 as u32, monitor.size_mm.0))
+}
+
+/// A connector's EDID, if it has one.
+fn read_edid(drm: &DrmDevice, handle: connector::Handle) -> Option<Vec<u8>> {
+    let props = drm.get_properties(handle).ok()?;
+    let (ids, values) = props.as_props_and_values();
+    ids.iter().zip(values).find_map(|(id, value)| {
+        let info = drm.get_property(*id).ok()?;
+        if info.name().to_str().ok()? != "EDID" || *value == 0 {
+            return None;
+        }
+        drm.get_property_blob(*value).ok()
+    })
+}
+
+/// Apply the input settings to one device: touchpads get the touchpad
+/// settings, anything else that points gets the mouse settings.
+fn configure_device(device: &mut InputDevice, settings: &Settings) {
+    let touchpad = device.config_tap_finger_count() > 0;
+    if touchpad {
+        let _ = device.config_tap_set_enabled(settings.touchpad.tap_to_click);
+        if device.config_dwt_is_available() {
+            let _ = device.config_dwt_set_enabled(settings.touchpad.disable_while_typing);
+        }
+    }
+    let (natural, speed) = if touchpad {
+        (settings.touchpad.natural_scroll, settings.touchpad.speed)
+    } else {
+        (settings.mouse.natural_scroll, settings.mouse.speed)
+    };
+    if device.config_scroll_has_natural_scroll() {
+        let _ = device.config_scroll_set_natural_scroll_enabled(natural);
+    }
+    if device.config_accel_is_available() {
+        let _ = device.config_accel_set_speed(speed);
+    }
 }
 
 /// Every connected monitor, built-in ones (eDP, LVDS, DSI) first.
@@ -564,10 +693,24 @@ fn connected_monitors(drm: &DrmDevice) -> Result<Vec<Monitor>, Box<dyn std::erro
             .filter_map(|e| drm.get_encoder(*e).ok())
             .flat_map(|e| resources.filter_crtcs(e.possible_crtcs()))
             .collect();
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        let (make, model) = read_edid(drm, handle)
+            .map(|edid| edid_names(&edid))
+            .unwrap_or((None, None));
+        let built_in = is_built_in(&name);
         out.push(Monitor {
             connector: handle,
-            name: format!("{}-{}", info.interface().as_str(), info.interface_id()),
+            make: make.unwrap_or_else(|| "Unknown".into()),
+            model: model.unwrap_or_else(|| {
+                if built_in {
+                    "Built-in".into()
+                } else {
+                    name.clone()
+                }
+            }),
+            name,
             mode,
+            modes: info.modes().to_vec(),
             size_mm: info.size().unwrap_or((0, 0)),
             crtcs,
         });
@@ -602,6 +745,18 @@ fn connect_screen(
     if let Some(i) = old {
         screens.remove(i);
     }
+    let display = state.settings.display(&monitor.name);
+    if !display.is_enabled() {
+        if !first {
+            tracing::info!(monitor = monitor.name, "turned off in the settings");
+            return;
+        }
+        // The first page holds the ring, notifications and lock screen.
+        tracing::warn!(
+            monitor = monitor.name,
+            "the settings turn off the first monitor; it stays on"
+        );
+    }
     let Some(crtc) = monitor
         .crtcs
         .iter()
@@ -611,8 +766,9 @@ fn connect_screen(
         tracing::warn!(monitor = monitor.name, "no free display controller for it");
         return;
     };
-    let (w, h) = monitor.mode.size();
-    let scale = pick_scale(w as u32, monitor.size_mm.0);
+    let mode = wanted_mode(monitor, &display);
+    let (w, h) = mode.size();
+    let scale = wanted_scale(monitor, &mode, &display);
     let size = (w as i32, h as i32);
     let output = if first {
         state.set_output_mode(size, scale);
@@ -630,7 +786,7 @@ fn connect_screen(
     );
     let lit = manager.initialize_output::<GlesRenderer, MeniscusElement>(
         crtc,
-        monitor.mode,
+        mode,
         &[monitor.connector],
         &output,
         None,
@@ -642,6 +798,7 @@ fn connect_screen(
             screens.push(Screen {
                 name: output.name(),
                 connector: monitor.connector,
+                mode,
                 crtc,
                 scale,
                 output: drm_output,
@@ -707,21 +864,122 @@ fn rescan(
             connect_screen(state, manager, renderer, screens, monitor);
         }
     }
+    report_outputs(state, &monitors, screens);
+}
+
+/// The monitor settings changed: turn monitors off and on, and change
+/// their modes and scales.
+fn reconfigure(
+    state: &mut MeniscusState,
+    manager: &mut Manager,
+    renderer: &mut GlesRenderer,
+    screens: &mut Vec<Screen>,
+) {
+    let monitors = match connected_monitors(manager.device()) {
+        Ok(m) => m,
+        Err(err) => {
+            tracing::warn!(?err, "could not list the monitors");
+            return;
+        }
+    };
+    let first = state.output.name();
+    screens.retain_mut(|s| {
+        let Some(monitor) = monitors.iter().find(|m| m.connector == s.connector) else {
+            return true;
+        };
+        if s.name == first || !s.connected || state.settings.display(&monitor.name).is_enabled() {
+            return true;
+        }
+        tracing::info!(monitor = monitor.name, "turned off in the settings");
+        if let Err(err) = s.output.with_compositor(|c| c.clear()) {
+            tracing::warn!(
+                ?err,
+                monitor = monitor.name,
+                "could not turn the monitor off"
+            );
+        }
+        state.remove_monitor(&s.name);
+        false
+    });
+    for monitor in &monitors {
+        let display = state.settings.display(&monitor.name);
+        let Some(screen) = screens
+            .iter_mut()
+            .find(|s| s.connector == monitor.connector && s.connected)
+        else {
+            if display.is_enabled() {
+                connect_screen(state, manager, renderer, screens, monitor);
+            }
+            continue;
+        };
+        let mode = wanted_mode(monitor, &display);
+        let scale = wanted_scale(monitor, &mode, &display);
+        if mode == screen.mode && scale == screen.scale {
+            continue;
+        }
+        if mode != screen.mode {
+            if let Err(err) = screen.output.use_mode(
+                mode,
+                renderer,
+                &DrmOutputRenderElements::<GlesRenderer, MeniscusElement>::default(),
+            ) {
+                tracing::warn!(?err, monitor = monitor.name, "could not change the mode");
+                continue;
+            }
+            tracing::info!(monitor = monitor.name, mode = %mode_name(&mode), "mode changed");
+            screen.mode = mode;
+        }
+        screen.scale = scale;
+        screen.dirty = true;
+        let (w, h) = mode.size();
+        if screen.name == first {
+            state.set_output_mode((w as i32, h as i32), scale);
+        } else {
+            state.add_monitor(&screen.name, (w as i32, h as i32), scale);
+        }
+    }
+    report_outputs(state, &monitors, screens);
+}
+
+/// Tell the shell (and so outputs.json) about every connected monitor.
+fn report_outputs(state: &mut MeniscusState, monitors: &[Monitor], screens: &[Screen]) {
+    let list = monitors
+        .iter()
+        .map(|m| {
+            let screen = screens
+                .iter()
+                .find(|s| s.connector == m.connector && s.connected);
+            let display = state.settings.display(&m.name);
+            let mode = screen.map_or_else(|| wanted_mode(m, &display), |s| s.mode);
+            let mut modes: Vec<String> = Vec::new();
+            for name in m.modes.iter().map(|m| mode_name(m).to_string()) {
+                if !modes.contains(&name) {
+                    modes.push(name);
+                }
+            }
+            HardwareOutput {
+                report: OutputReport {
+                    name: m.name.clone(),
+                    make: m.make.clone(),
+                    model: m.model.clone(),
+                    physical_mm: m.size_mm,
+                    enabled: screen.is_some(),
+                    current: mode_name(&mode).to_string(),
+                    scale: screen.map_or_else(|| wanted_scale(m, &mode, &display), |s| s.scale),
+                    position: display.position.unwrap_or((0, 0)),
+                    modes,
+                },
+                output: screen.map(|s| s.name.clone()),
+            }
+        })
+        .collect();
+    state.set_hardware_outputs(list);
 }
 
 fn handle_input(state: &mut MeniscusState, event: InputEvent<LibinputInputBackend>) {
     match event {
-        InputEvent::DeviceAdded { mut device } => {
-            // Touchpads: tap to click; fingers down scroll down the page
-            // (owner's choice, not Mac-style natural scrolling).
-            if device.config_tap_finger_count() > 0 {
-                let _ = device.config_tap_set_enabled(true);
-            }
-            if device.config_scroll_has_natural_scroll() {
-                let _ = device.config_scroll_set_natural_scroll_enabled(false);
-            }
-        }
-        InputEvent::DeviceRemoved { .. } => {}
+        // Devices are configured where they are kept (see `configure_device`).
+        InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => {}
         InputEvent::Keyboard { event } => {
             let pressed = event.state() == KeyState::Pressed;
             state.key(event.key_code(), pressed, event.time_msec());

@@ -47,6 +47,36 @@ impl FromStr for Mode {
     }
 }
 
+impl Mode {
+    /// A mode from its timings: `clock_khz` pixel clock over `htotal` x
+    /// `vtotal` pixels a frame (interlaced frames come twice as often,
+    /// double-scanned ones half as often).
+    pub fn from_timings(
+        (w, h): (u32, u32),
+        clock_khz: u32,
+        htotal: u32,
+        vtotal: u32,
+        interlace: bool,
+        double_scan: bool,
+    ) -> Mode {
+        let pixels = htotal as u64 * vtotal as u64;
+        let mut mhz = (clock_khz as u64 * 1_000_000 + pixels / 2)
+            .checked_div(pixels)
+            .unwrap_or(0);
+        if interlace {
+            mhz *= 2;
+        }
+        if double_scan {
+            mhz /= 2;
+        }
+        Mode {
+            w,
+            h,
+            refresh_mhz: mhz.min(u32::MAX as u64) as u32,
+        }
+    }
+}
+
 /// One monitor's section (`[display."eDP-1"]`). `None`: meniscus decides.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Display {
@@ -691,6 +721,22 @@ mod tests {
         ] {
             assert!(bad.parse::<Mode>().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn refresh_comes_from_the_timings() {
+        // CEA 1080p60: 148.5 MHz over 2200 x 1125.
+        let m = Mode::from_timings((1920, 1080), 148_500, 2200, 1125, false, false);
+        assert_eq!(m.to_string(), "1920x1080@60.000");
+        // The 59.94 Hz version.
+        let m = Mode::from_timings((1920, 1080), 148_352, 2200, 1125, false, false);
+        assert_eq!(m.to_string(), "1920x1080@59.940");
+        let i = Mode::from_timings((1920, 1080), 74_250, 2200, 1125, true, false);
+        assert_eq!(i.refresh_mhz, 60_000);
+        assert_eq!(
+            Mode::from_timings((1, 1), 1, 0, 0, false, false).refresh_mhz,
+            0
+        );
     }
 
     #[test]
