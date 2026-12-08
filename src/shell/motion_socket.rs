@@ -126,8 +126,13 @@ impl Drop for SocketFile {
     }
 }
 
-/// Where a real session serves the motion socket: `$XDG_RUNTIME_DIR/meniscus-motion.sock`.
+/// Where a real session serves the motion socket: `$XDG_RUNTIME_DIR/meniscus-motion.sock`,
+/// or `$MENISCUS_MOTION_SOCKET` if set (so a test meniscus can sit beside a
+/// live one; apps honour the same variable).
 pub fn default_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("MENISCUS_MOTION_SOCKET") {
+        return Some(path.into());
+    }
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(std::path::PathBuf::from(dir).join("meniscus-motion.sock"))
 }
