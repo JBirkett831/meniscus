@@ -53,6 +53,8 @@ pub struct Snapshot {
     pub locked: bool,
     /// Where the pointer is on the page.
     pub pointer: (f64, f64),
+    /// The settings in use.
+    pub settings: crate::model::settings::Settings,
 }
 
 enum Command {
@@ -75,6 +77,8 @@ enum Command {
     SetMotion(bool),
     /// Serve the motion socket at this path.
     ServeMotion(std::path::PathBuf),
+    /// Read settings from this file, and again when it changes.
+    WatchSettings(std::path::PathBuf),
     /// Answered once everything sent before it has been handled.
     Barrier(mpsc::Sender<()>),
     Stop,
@@ -212,6 +216,11 @@ impl Headless {
         self.send_and_wait(Command::ServeMotion(path));
     }
 
+    /// Read settings.toml from `path` (now, and whenever it changes).
+    pub fn watch_settings(&self, path: std::path::PathBuf) {
+        self.send_and_wait(Command::WatchSettings(path));
+    }
+
     /// Plug in another monitor (`w` x `h` physical px at `scale`), to the
     /// right of the others.
     pub fn add_monitor(&self, name: &str, w: i32, h: i32, scale: f64) {
@@ -303,6 +312,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                     let p = state.pointer_location();
                     (p.x, p.y)
                 },
+                settings: state.settings.clone(),
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
@@ -323,6 +333,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
         Command::WheelLaunch(pid) => state.wheel_launches.push((pid, std::time::Instant::now())),
         Command::SetMotion(on) => state.motion_enabled = on,
+        Command::WatchSettings(path) => state.watch_settings_at(path),
         Command::ServeMotion(path) => {
             if let Err(err) = state.serve_motion(&path) {
                 tracing::warn!(?err, "could not serve the motion socket");

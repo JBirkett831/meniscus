@@ -335,7 +335,7 @@ pub fn scene_backdrop(
     page: Size,
 ) -> Result<Backdrop, Box<dyn std::error::Error>> {
     let small = scene_page_elements(shaders, windows, links, page, BACKDROP_DENSITY);
-    Backdrop::draw(renderer, None, &small, page, BACKDROP_DENSITY)
+    Backdrop::draw(renderer, None, &small, page, BACKDROP_DENSITY, PAGE)
 }
 
 pub fn scene_elements(
@@ -543,6 +543,7 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         true,
     )?;
     state.set_output_mode((w, h), scale);
+    state.watch_settings();
     // For checking how the hardware backend draws the pointer.
     state.draw_cursor = std::env::var_os("MENISCUS_DRAW_CURSOR").is_some();
     state.advertise_dmabuf(&display, &renderer.borrow());
@@ -586,7 +587,8 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let r: &mut GlesRenderer = &mut guard;
             let mut fb = r.bind(&mut texture)?;
             let elements = state.render_elements(r, scale);
-            let result = damage.render_output(r, &mut fb, 0, &elements, PAGE)?;
+            let colour = state.page_colour();
+            let result = damage.render_output(r, &mut fb, 0, &elements, colour)?;
             result.sync.wait()?;
             if done {
                 let mapping =

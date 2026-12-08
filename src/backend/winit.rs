@@ -28,7 +28,7 @@ use smithay::{
 use crate::{
     cli::Args,
     model::bindings::{Bindings, Modifier},
-    shell::{MeniscusState, render::PAGE},
+    shell::MeniscusState,
 };
 
 pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
@@ -54,6 +54,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         true,
     )?;
     state.set_output_mode((physical.w, physical.h), scale);
+    state.watch_settings();
     // Only the real session keeps drop memory (tests and screenshots don't).
     state.use_memory_file(crate::shell::memory::default_path());
     // The motion socket is the real session's (tty): a nested meniscus
@@ -147,8 +148,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let rendered = {
                 let (renderer, mut framebuffer) = backend.bind()?;
                 let elements = state.render_elements(renderer, scale);
+                let colour = state.page_colour();
                 damage
-                    .render_output(renderer, &mut framebuffer, age, &elements, PAGE)
+                    .render_output(renderer, &mut framebuffer, age, &elements, colour)
                     .map(|r| r.damage.cloned())
             };
             match rendered {

@@ -29,8 +29,6 @@ use smithay::{
 
 use super::{MeniscusState, drops::MeniscusElement};
 
-/// The cursor's size in logical px.
-const CURSOR_SIZE: u32 = 24;
 /// The theme to draw named cursors from.
 const THEME: &str = "Adwaita";
 
@@ -38,12 +36,27 @@ const THEME: &str = "Adwaita";
 type CursorImage = (TextureBuffer<GlesTexture>, Point<i32, Logical>, (i32, i32));
 
 /// Cursor images loaded from the theme, by name and pixel size.
-#[derive(Default)]
 pub struct Cursors {
     images: HashMap<(String, u32), Option<CursorImage>>,
+    /// The cursor's size in logical px.
+    size: u32,
+}
+
+impl Default for Cursors {
+    fn default() -> Self {
+        Cursors {
+            images: HashMap::new(),
+            size: 24,
+        }
+    }
 }
 
 impl Cursors {
+    /// Draw cursors `size` logical px big from now on.
+    pub fn set_size(&mut self, size: u32) {
+        self.size = size;
+    }
+
     /// The image for `icon` at `scale`: texture, hotspot (logical) and its
     /// size in pixels. `None` if the theme has none.
     fn get(
@@ -52,7 +65,7 @@ impl Cursors {
         icon: CursorIcon,
         scale: f64,
     ) -> Option<&CursorImage> {
-        let px = (CURSOR_SIZE as f64 * scale).round() as u32;
+        let px = (self.size as f64 * scale).round() as u32;
         let key = (icon.name().to_string(), px);
         if !self.images.contains_key(&key) {
             let loaded = load(renderer, icon, px, scale);

@@ -517,6 +517,7 @@ impl Backdrop {
         elements: &[MeniscusElement],
         page: Size,
         density: f64,
+        colour: smithay::backend::renderer::Color32F,
     ) -> Result<Backdrop, Box<dyn std::error::Error>> {
         use smithay::backend::{
             allocator::Fourcc,
@@ -539,7 +540,7 @@ impl Backdrop {
             let mut fb = renderer.bind(&mut texture)?;
             let mut damage = OutputDamageTracker::new((size.w, size.h), density, Transform::Normal);
             damage
-                .render_output(renderer, &mut fb, 0, elements, super::render::PAGE)
+                .render_output(renderer, &mut fb, 0, elements, colour)
                 .map_err(|e| format!("{e:?}"))?;
         }
         Ok(Backdrop {

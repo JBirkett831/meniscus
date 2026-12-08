@@ -2,7 +2,8 @@
 //!
 //! It starts X11 support (xwayland-satellite), tells D-Bus and the systemd
 //! user manager where meniscus is (so portals and services find it), starts
-//! notifications (mako), idle locking (swayidle) and the polkit agent (the
+//! notifications (mako), idle locking and sleep (swayidle, restarted when
+//! the power settings change), login apps (`~/.config/autostart`) and the polkit agent (the
 //! password window for `pkexec`, e.g. installing an RPM), and undoes all of that
 //! when it stops. Nested inside another desktop it must not run: the
 //! environment it exports would point that desktop's services at meniscus.
@@ -47,8 +48,6 @@ pub const PORTALS: &[&str] = &[
 /// fall back to their own file dialogs.
 pub const SESSION_UNIT: &str = "meniscus-session.service";
 
-/// Lock after this long with no input (s), and before sleeping.
-pub const LOCK_AFTER: u32 = 600;
 /// How the screen locks: black, Safyre-style, with the password ring always
 /// showing (a plain black lock screen looks like a crash).
 const LOCK: &str = "swaylock -f -c 000000 --indicator-idle-visible -F";
@@ -90,20 +89,6 @@ pub fn plan(
     if polkit_agent {
         helpers.push(vec![POLKIT_AGENT.to_string()]);
     }
-    helpers.push(
-        [
-            "swayidle",
-            "-w",
-            "timeout",
-            &LOCK_AFTER.to_string(),
-            LOCK,
-            "before-sleep",
-            LOCK,
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect(),
-    );
     // Hold logind's power-key lock while the session runs; meniscus answers
     // the key itself (sleep). Without it logind powers the Mac off on a
     // touch of the Touch ID key.
@@ -141,6 +126,10 @@ pub fn plan(
         "--property=Before=graphical-session.target",
         "--property=Wants=graphical-session-pre.target",
         "--property=After=graphical-session-pre.target",
+        // Login apps (~/.config/autostart, via systemd's xdg-autostart
+        // generator). The target refuses `systemctl start`; it must be
+        // wanted, and stops by itself when the session unit goes.
+        "--property=Wants=xdg-desktop-autostart.target",
         "sleep",
         "infinity",
     ]
@@ -156,6 +145,25 @@ pub fn plan(
         after_export: vec![stop_unit.clone(), start_unit, restart],
         on_stop: vec![stop_unit],
     }
+}
+
+/// The idle helper for `power`: lock after `lock_after` s and sleep after
+/// `sleep_after` s without input (0 = never), and always lock before
+/// sleeping.
+pub fn swayidle(power: crate::model::settings::Power) -> Vec<String> {
+    let mut argv = vec!["swayidle".to_string(), "-w".to_string()];
+    if power.lock_after > 0 {
+        argv.extend(["timeout".into(), power.lock_after.to_string(), LOCK.into()]);
+    }
+    if power.sleep_after > 0 {
+        argv.extend([
+            "timeout".into(),
+            power.sleep_after.to_string(),
+            "systemctl suspend".into(),
+        ]);
+    }
+    argv.extend(["before-sleep".into(), LOCK.into()]);
+    argv
 }
 
 /// The lowest X display number with no lock file or socket in `tmp`
@@ -201,6 +209,20 @@ impl MeniscusState {
             }
         }
         self.session = Some(plan);
+        self.restart_idle();
+    }
+
+    /// (Re)start swayidle with the power settings' times. Only in a session.
+    pub(crate) fn restart_idle(&mut self) {
+        if self.session.is_none() {
+            return;
+        }
+        if let Some(mut old) = self.idle_helper.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        let argv = swayidle(self.settings.power);
+        self.idle_helper = self.spawn_helper(&argv);
     }
 
     /// Stop the helpers and take meniscus out of the systemd environment.
@@ -209,7 +231,8 @@ impl MeniscusState {
             return;
         };
         tracing::info!("stopping the session");
-        for mut child in self.helpers.drain(..) {
+        let idle = self.idle_helper.take();
+        for mut child in self.helpers.drain(..).chain(idle) {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -268,11 +291,8 @@ mod tests {
         let p = plan("wayland-1", Some(2), true, false);
         assert_eq!(p.helpers[0], vec!["xwayland-satellite", ":2"]);
         assert_eq!(p.helpers[1], vec!["mako", "-c", MAKO_CONFIG]);
-        assert_eq!(p.helpers[2][0], "swayidle");
-        assert!(p.helpers[2].contains(&"600".to_string()));
-        assert!(p.helpers[2].contains(&"before-sleep".to_string()));
-        assert_eq!(p.helpers[3][0], "systemd-inhibit");
-        assert!(p.helpers[3].contains(&"--what=handle-power-key".to_string()));
+        assert_eq!(p.helpers[2][0], "systemd-inhibit");
+        assert!(p.helpers[2].contains(&"--what=handle-power-key".to_string()));
         assert!(p.export.contains(&"WAYLAND_DISPLAY=wayland-1".to_string()));
         assert!(p.export.contains(&"DISPLAY=:2".to_string()));
         assert!(
@@ -335,9 +355,40 @@ mod tests {
     fn the_polkit_agent_starts_when_installed() {
         let p = plan("wayland-1", None, true, true);
         assert_eq!(p.helpers[1], vec![POLKIT_AGENT]);
-        assert_eq!(p.helpers[2][0], "swayidle");
+        assert_eq!(p.helpers[2][0], "systemd-inhibit");
         let p = plan("wayland-1", None, true, false);
         assert!(p.helpers.iter().all(|h| h[0] != POLKIT_AGENT));
+    }
+
+    #[test]
+    fn idle_locks_and_sleeps_after_the_settings_times() {
+        use crate::model::settings::{Power, Settings};
+        let default = swayidle(Settings::default().power);
+        assert_eq!(default[..4], ["swayidle", "-w", "timeout", "600"]);
+        assert_eq!(default[4], LOCK);
+        assert_eq!(default[5..], ["before-sleep", LOCK]);
+        let both = swayidle(Power {
+            lock_after: 120,
+            sleep_after: 900,
+        });
+        assert_eq!(
+            both[5..],
+            ["timeout", "900", "systemctl suspend", "before-sleep", LOCK]
+        );
+        let never = swayidle(Power {
+            lock_after: 0,
+            sleep_after: 0,
+        });
+        assert_eq!(never, ["swayidle", "-w", "before-sleep", LOCK]);
+    }
+
+    #[test]
+    fn login_apps_start_with_the_session() {
+        let p = plan("wayland-1", None, false, false);
+        assert!(
+            p.after_export[1]
+                .contains(&"--property=Wants=xdg-desktop-autostart.target".to_string())
+        );
     }
 
     #[test]

@@ -29,7 +29,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
 };
 
-use super::{MeniscusState, render::PAGE};
+use super::MeniscusState;
 
 /// What one frame request is for: a region of the output, in physical px.
 #[derive(Debug, Clone)]
@@ -230,13 +230,14 @@ impl MeniscusState {
         }
         let scale = output.current_scale().fractional_scale();
         let elements = self.render_monitor(renderer, name, scale);
+        let colour = self.page_colour();
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, (w, h).into())
             .ok()?;
         let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
         let mut fb = renderer.bind(&mut texture).ok()?;
         let result = damage
-            .render_output(renderer, &mut fb, 0, &elements, PAGE)
+            .render_output(renderer, &mut fb, 0, &elements, colour)
             .ok()?;
         result.sync.wait().ok()?;
         let mapping = renderer

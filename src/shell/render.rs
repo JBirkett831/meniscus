@@ -23,7 +23,8 @@ use super::{
 };
 use crate::model::{Drop, Point, Size, WindowId, motion::Look};
 
-/// The Safyre page colour, #fbfbfa (matches the wallpaper art).
+/// The Safyre page colour, #fbfbfa (matches the wallpaper art). The
+/// settings' `background` replaces it: see `MeniscusState::page_colour`.
 pub const PAGE: Color32F = Color32F::new(
     0xfb as f32 / 255.0,
     0xfb as f32 / 255.0,
@@ -184,7 +185,7 @@ impl MeniscusState {
     }
 
     /// What lies on monitor `name`'s page under every drop, topmost first:
-    /// spreading rings, wires, and layers under the drops. `cache` reuses
+    /// spreading rings, wires, layers under the drops, and the wallpaper. `cache` reuses
     /// wires that haven't moved (only at the screen's own scale).
     fn page_elements(
         &mut self,
@@ -195,12 +196,12 @@ impl MeniscusState {
         cache: bool,
     ) -> Vec<MeniscusElement> {
         let mut elements = Vec::new();
-        let Some(origin) = self
+        let Some((origin, page)) = self
             .desk
             .monitors()
             .iter()
             .find(|m| m.name == name)
-            .map(|m| m.origin)
+            .map(|m| (m.origin, m.page.size()))
         else {
             return elements;
         };
@@ -304,6 +305,10 @@ impl MeniscusState {
             let below = self.layer_elements(renderer, &super::layers::BELOW, scale);
             elements.extend(below);
         }
+        // The wallpaper, if the settings name one, under everything.
+        if let Some(wallpaper) = self.wallpaper.element(renderer, page) {
+            elements.push(MeniscusElement::Text(wallpaper));
+        }
         elements
     }
 
@@ -333,7 +338,8 @@ impl MeniscusState {
         }
         let small = self.page_elements(renderer, shaders, name, BACKDROP_DENSITY, false);
         let reuse = self.backdrops.remove(name).map(|(_, b)| b);
-        match Backdrop::draw(renderer, reuse, &small, size, BACKDROP_DENSITY) {
+        let colour = self.page_colour();
+        match Backdrop::draw(renderer, reuse, &small, size, BACKDROP_DENSITY, colour) {
             Ok(b) => {
                 self.backdrops.insert(name.to_string(), (key, b.clone()));
                 Some(b)

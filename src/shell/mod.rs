@@ -15,9 +15,11 @@ pub mod render;
 mod reopen;
 pub mod screencopy;
 pub mod session;
+pub mod settings;
 mod signal;
 pub mod spawn;
 pub mod text;
+pub mod wallpaper;
 
 use std::{collections::HashMap, ffi::OsString, time::Instant};
 
@@ -201,6 +203,19 @@ pub struct MeniscusState {
     pub(crate) motion_subscribers: Vec<motion_socket::Subscriber>,
     /// The motion socket's file, removed when meniscus goes.
     pub(crate) motion_socket_file: Option<motion_socket::SocketFile>,
+    /// The owner's settings (settings.toml), and the file they come from.
+    pub settings: crate::model::settings::Settings,
+    pub(crate) settings_file: Option<settings::Watched>,
+    /// Goes up when the monitor or input settings change, for the backend.
+    pub settings_version: u64,
+    /// swayidle, restarted when the power settings change.
+    pub(crate) idle_helper: Option<std::process::Child>,
+    pub(crate) wallpaper: wallpaper::Wallpaper,
+    /// The hardware's monitors (empty when nested), outputs.json's path
+    /// (only on the hardware) and what was last written there.
+    pub(crate) hardware_outputs: Vec<settings::HardwareOutput>,
+    pub(crate) outputs_file: Option<std::path::PathBuf>,
+    pub(crate) outputs_written: String,
 }
 
 impl MeniscusState {
@@ -361,6 +376,14 @@ impl MeniscusState {
             just_shown: Vec::new(),
             motion_subscribers: Vec::new(),
             motion_socket_file: None,
+            settings: crate::model::settings::Settings::default(),
+            settings_file: None,
+            settings_version: 0,
+            idle_helper: None,
+            wallpaper: wallpaper::Wallpaper::default(),
+            hardware_outputs: Vec::new(),
+            outputs_file: None,
+            outputs_written: String::new(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);
@@ -462,23 +485,33 @@ impl MeniscusState {
             .clone()
     }
 
-    /// Lay the monitors out left to right, tops aligned, and tell the desk.
-    fn layout_monitors(&mut self) {
-        let mut x = 0.0;
-        for output in self.outputs() {
-            let scale = output.current_scale().fractional_scale();
-            let size = output
-                .current_mode()
-                .map(|m| m.size.to_f64().to_logical(scale))
-                .unwrap_or_default();
-            self.desk.add_monitor(
-                &output.name(),
-                Point::new(x, 0.0),
-                Size::new(size.w, size.h),
+    /// Lay the monitors out where the settings put them, the rest left to
+    /// right, tops aligned, and tell the desk.
+    pub(crate) fn layout_monitors(&mut self) {
+        let outputs = self.outputs();
+        let sizes: Vec<(String, (f64, f64))> = outputs
+            .iter()
+            .map(|output| {
+                let scale = output.current_scale().fractional_scale();
+                let size = output
+                    .current_mode()
+                    .map(|m| m.size.to_f64().to_logical(scale))
+                    .unwrap_or_default();
+                (self.connector_of(&output.name()), (size.w, size.h))
+            })
+            .collect();
+        let places = crate::model::settings::arrange(&sizes, &self.settings);
+        for ((output, (_, (w, h))), (x, y)) in outputs.iter().zip(&sizes).zip(places) {
+            self.desk
+                .add_monitor(&output.name(), Point::new(x, y), Size::new(*w, *h));
+            output.change_current_state(
+                None,
+                None,
+                None,
+                Some((x.round() as i32, y.round() as i32).into()),
             );
-            output.change_current_state(None, None, None, Some((x.round() as i32, 0).into()));
-            x += size.w;
         }
+        self.publish_outputs();
         self.needs_redraw = true;
         self.update_surface_outputs();
         let time = self.now_ms();
