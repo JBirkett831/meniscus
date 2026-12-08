@@ -21,10 +21,16 @@ use super::{
     MeniscusState,
     drops::{BACKDROP_DENSITY, Backdrop, ClippedSurface, DropShaders, MeniscusElement},
 };
-use crate::model::{CORNER_BEAD_SCALE, Drop, Point, Size, WindowId, motion::Look};
+use crate::model::{BEAD_SIZE, CORNER_BEAD_SCALE, Drop, Point, Size, WindowId, motion::Look};
 
 /// The Safyre page colour, #fbfbfa (matches the wallpaper art). The
 /// settings' `background` replaces it: see `MeniscusState::page_colour`.
+/// The app name shown above a put-away bead under the pointer: its size,
+/// its gap above the bead, and how close it may come to the screen's edge.
+const BEAD_LABEL_SIZE: f64 = 13.0;
+const BEAD_LABEL_GAP: f64 = 12.0;
+const BEAD_LABEL_EDGE: f64 = 6.0;
+
 pub const PAGE: Color32F = Color32F::new(
     0xfb as f32 / 255.0,
     0xfb as f32 / 255.0,
@@ -458,11 +464,18 @@ impl MeniscusState {
             let above = self.layer_elements(renderer, &super::layers::ABOVE, scale);
             elements.extend(above);
         }
-        // Closed drops drying away, above the drops still here.
+        // Closed drops drying away, above the drops still here. One
+        // shrinking into Settings' corner bead goes beneath the beads.
+        let mut corner_ghosts = Vec::new();
         if let Some(shaders) = &shaders {
             for ghost in &self.ghosts {
                 let look = ghost.motion.look(ghost.drop, ghost.page, now);
                 if look.water > 0.0 {
+                    let elements = if ghost.into_corner {
+                        &mut corner_ghosts
+                    } else {
+                        &mut elements
+                    };
                     let water = look.water as f32;
                     let shown = on(look.drop);
                     elements.push(MeniscusElement::Shader(
@@ -494,6 +507,32 @@ impl MeniscusState {
         }
         // Then beads (on the page, so hidden under a full drop).
         if let (Some(shaders), None) = (&shaders, cover) {
+            // The name of the put-away app under the pointer, above its bead.
+            if let Some((id, label)) = &self.bead_hover
+                && self.desk.is_away(*id)
+                && self.desk.monitor_of(*id) == Some(name)
+                && let Some(p) = self.bead_shown_at(*id)
+            {
+                let p = at(p);
+                let width = self.text.width(label, BEAD_LABEL_SIZE);
+                let x = (p.x - width / 2.0)
+                    .min(size.w - width - BEAD_LABEL_EDGE)
+                    .max(BEAD_LABEL_EDGE);
+                let y = p.y - BEAD_SIZE / 2.0 - BEAD_LABEL_GAP;
+                // White on a soft dark shadow, readable on any wallpaper.
+                for (grey, dx, dy) in [(1.0, 0.0, 0.0), (0.0, 1.0, 1.0), (0.0, -1.0, 1.0)] {
+                    if let Some(e) = self.text.element(
+                        renderer,
+                        label,
+                        BEAD_LABEL_SIZE,
+                        grey,
+                        (x + dx, y + dy).into(),
+                        scale,
+                    ) {
+                        elements.push(MeniscusElement::Text(e));
+                    }
+                }
+            }
             // The Settings bead, always there in the first page's corner
             // (Settings put away is drawn as this bead, not as its own).
             if self.desk.monitors().first().is_some_and(|m| m.name == name) {
@@ -533,6 +572,7 @@ impl MeniscusState {
                 }
             }
         }
+        elements.extend(corner_ghosts);
         let offset =
             smithay::utils::Point::<f64, smithay::utils::Logical>::from((origin.x, origin.y))
                 .to_physical_precise_round::<f64, i32>(scale);

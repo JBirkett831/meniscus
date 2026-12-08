@@ -46,6 +46,24 @@ impl MeniscusState {
         self.reopen.open.insert(id, Relaunch { app_id, cmdline });
     }
 
+    /// What to call window `id`'s app (its installed name, else its title).
+    pub(crate) fn app_name(&self, id: WindowId) -> String {
+        let app_id = self.reopen.open.get(&id).and_then(|r| r.app_id.clone());
+        let title = self
+            .window(id)
+            .and_then(|w| w.toplevel().cloned())
+            .and_then(|t| {
+                smithay::wayland::compositor::with_states(t.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
+                })
+            });
+        let apps = super::launcher::scan(&self.app_dirs);
+        crate::model::desktop::app_name(app_id.as_deref(), title.as_deref(), &apps)
+    }
+
     /// A window is closing; `keep` says whether Mod+Shift+T may reopen it.
     pub(crate) fn closed_for_reopen(&mut self, id: WindowId, keep: bool) {
         let Some(relaunch) = self.reopen.open.remove(&id) else {

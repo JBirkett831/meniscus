@@ -501,7 +501,24 @@ impl MeniscusState {
         if self.launcher.is_some() {
             self.ring_motion();
         }
+        self.update_bead_hover();
         self.refresh_pointer_focus(time);
+    }
+
+    /// Note the put-away bead under the pointer (Settings' corner bead
+    /// aside), so its app's name is drawn above it.
+    pub(crate) fn update_bead_hover(&mut self) {
+        let p = self.input.pointer;
+        let p = crate::model::Point::new(p.x, p.y);
+        let under = (self.launcher.is_none() && !self.desk.covered_at(p))
+            .then_some(p)
+            .and_then(|p| self.desk.bead_at(p))
+            .filter(|&id| !self.desk.is_settings(id));
+        if under == self.bead_hover.as_ref().map(|(id, _)| *id) {
+            return;
+        }
+        self.bead_hover = under.map(|id| (id, self.app_name(id)));
+        self.needs_redraw = true;
     }
 
     /// Tell Smithay (and so the apps) what is under the pointer right now.

@@ -18,6 +18,9 @@ pub struct Ghost {
     pub motion: Motion,
     /// The window whose app is drawn inside, while it fades (put away only).
     pub window: Option<WindowId>,
+    /// Shrinking into Settings' corner bead: drawn beneath it, so it slips
+    /// under the bead's glass instead of sitting on top.
+    pub into_corner: bool,
 }
 
 /// Whether motion is on: `MENISCUS_MOTION=off` turns it off.
@@ -118,7 +121,8 @@ impl MeniscusState {
         }
         if let (Some(drop), Some(page)) = (self.desk.drop(id), self.desk.size_of(id)) {
             let now = self.motion_now();
-            let kind = if self.desk.is_settings(id) {
+            let into_corner = self.desk.is_settings(id);
+            let kind = if into_corner {
                 MotionKind::PutAway {
                     to: self.desk.corner_bead_point(),
                 }
@@ -131,6 +135,7 @@ impl MeniscusState {
                 page,
                 motion: Motion::new(kind, now),
                 window: None,
+                into_corner,
             });
             self.needs_redraw = true;
         }
@@ -168,6 +173,7 @@ impl MeniscusState {
             page,
             motion: Motion::new(MotionKind::PutAway { to }, now),
             window: Some(id),
+            into_corner: self.desk.is_settings(id),
         });
         self.needs_redraw = true;
     }

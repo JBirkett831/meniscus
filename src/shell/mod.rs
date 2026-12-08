@@ -187,6 +187,9 @@ pub struct MeniscusState {
     /// Where to look for installed apps.
     pub app_dirs: Vec<std::path::PathBuf>,
     pub(crate) text: text::Text,
+    /// The put-away bead under the pointer, and its app's name (shown
+    /// above it).
+    pub(crate) bead_hover: Option<(WindowId, String)>,
     /// How to start each open window's app again, and the closed ones
     /// (newest last) for Mod+Shift+T.
     pub(crate) reopen: reopen::Reopen,
@@ -372,6 +375,7 @@ impl MeniscusState {
             ),
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
+            bead_hover: None,
             reopen: reopen::Reopen::default(),
             spawned: Vec::new(),
             memory: memory::MemoryState::default(),

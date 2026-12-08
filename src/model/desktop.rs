@@ -406,22 +406,40 @@ Exec=firefox --new-window %u
 /// `org.mozilla.firefox.desktop` too), else the command its process was
 /// started with, if that program can still be run here (`exists`; a
 /// sandboxed app's own path can't).
+/// The installed app a window's `app_id` belongs to: the desktop file
+/// named after it, or else one whose id ends in it (`firefox` matches
+/// `org.mozilla.firefox.desktop`). Case is ignored.
+pub fn entry_for<'a>(app_id: &str, apps: &'a [DesktopEntry]) -> Option<&'a DesktopEntry> {
+    if app_id.is_empty() {
+        return None;
+    }
+    let stem = |e: &DesktopEntry| e.id.trim_end_matches(".desktop").to_lowercase();
+    let want = app_id.to_lowercase();
+    apps.iter().find(|e| stem(e) == want).or_else(|| {
+        apps.iter()
+            .find(|e| stem(e).rsplit('.').next() == Some(want.as_str()))
+    })
+}
+
+/// What to call a window's app: its installed name, else the window's
+/// title, else its app id.
+pub fn app_name(app_id: Option<&str>, title: Option<&str>, apps: &[DesktopEntry]) -> String {
+    app_id
+        .and_then(|a| entry_for(a, apps))
+        .map(|e| e.name.clone())
+        .or_else(|| title.filter(|t| !t.trim().is_empty()).map(str::to_string))
+        .or_else(|| app_id.map(str::to_string))
+        .unwrap_or_default()
+}
+
 pub fn reopen_argv(
     app_id: Option<&str>,
     cmdline: &[String],
     apps: &[DesktopEntry],
     exists: impl Fn(&str) -> bool,
 ) -> Option<Vec<String>> {
-    if let Some(app_id) = app_id.filter(|a| !a.is_empty()) {
-        let stem = |e: &DesktopEntry| e.id.trim_end_matches(".desktop").to_lowercase();
-        let want = app_id.to_lowercase();
-        let found = apps.iter().find(|e| stem(e) == want).or_else(|| {
-            apps.iter()
-                .find(|e| stem(e).rsplit('.').next() == Some(want.as_str()))
-        });
-        if let Some(entry) = found {
-            return Some(entry.argv.clone());
-        }
+    if let Some(entry) = app_id.and_then(|a| entry_for(a, apps)) {
+        return Some(entry.argv.clone());
     }
     let program = cmdline.first()?;
     exists(program).then(|| cmdline.to_vec())
@@ -438,6 +456,21 @@ mod reopen_tests {
             argv: vec![exec.into()],
             try_exec: None,
         }
+    }
+
+    #[test]
+    fn app_name_is_the_installed_name_then_the_title() {
+        let mut firefox = entry("org.mozilla.firefox.desktop", "firefox");
+        firefox.name = "Firefox".into();
+        let apps = [firefox];
+        assert_eq!(app_name(Some("firefox"), Some("Tab"), &apps), "Firefox");
+        assert_eq!(
+            app_name(Some("Org.Mozilla.Firefox"), None, &apps),
+            "Firefox"
+        );
+        assert_eq!(app_name(Some("foot"), Some("~/src"), &apps), "~/src");
+        assert_eq!(app_name(Some("foot"), Some("  "), &apps), "foot");
+        assert_eq!(app_name(None, None, &apps), "");
     }
 
     fn s(v: &[&str]) -> Vec<String> {
