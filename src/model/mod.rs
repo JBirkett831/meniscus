@@ -52,6 +52,12 @@ pub const BEAD_HIT: f64 = 10.0;
 /// Unwired beads sit in a row this far apart, this far from the corner.
 pub const BEAD_SPACING: f64 = 24.0;
 pub const BEAD_MARGIN: f64 = 24.0;
+/// The Settings bead in the bottom-right corner is this many times a bead's
+/// size, a point this close to its centre is on it, and the row of parked
+/// beads starts this far to its left.
+pub const CORNER_BEAD_SCALE: f64 = 1.6;
+pub const CORNER_BEAD_HIT: f64 = 16.0;
+pub const CORNER_ROW_GAP: f64 = 30.0;
 /// A wired bead sits at least this far out from its partner's rim.
 pub const BEAD_MIN_OUT: f64 = 40.0;
 /// A bead hanging from the wheel sits this far out from the page corner,
@@ -74,6 +80,8 @@ struct Entry {
     full: bool,
     /// A gadget: its drop is always round and it is never wired.
     gadget: bool,
+    /// The Settings drop: never wired, and put away into the corner bead.
+    settings: bool,
 }
 
 /// The page: one per monitor. Holds drops from bottom to top.
@@ -158,6 +166,7 @@ impl Page {
             before_puddle: None,
             full: false,
             gadget: false,
+            settings: false,
         });
         self.focused = Some(id);
     }
@@ -272,6 +281,7 @@ impl Page {
                 full: false,
                 // Coming from another page: only gadgets are round.
                 gadget: drop.round,
+                settings: false,
             }),
             None => return,
         }
@@ -345,7 +355,13 @@ impl Page {
 
     /// Link two windows on the page (drops or beads). Unknown ids are ignored.
     pub fn link(&mut self, a: WindowId, b: WindowId, kind: WireKind) -> bool {
-        if !self.knows(a) || !self.knows(b) || self.is_gadget(a) || self.is_gadget(b) {
+        if !self.knows(a)
+            || !self.knows(b)
+            || self.is_gadget(a)
+            || self.is_gadget(b)
+            || self.is_settings(a)
+            || self.is_settings(b)
+        {
             return false;
         }
         self.signal.link(a, b, kind)
@@ -370,6 +386,39 @@ impl Page {
             .iter()
             .chain(self.away.iter())
             .any(|e| e.id == id && e.gadget)
+    }
+
+    /// Mark the Settings drop: its wires are cut, it is never wired again,
+    /// and it is put away into the corner bead.
+    pub fn set_settings(&mut self, id: WindowId) {
+        let e = self
+            .stack
+            .iter_mut()
+            .chain(self.away.iter_mut())
+            .find(|e| e.id == id);
+        if let Some(e) = e {
+            e.settings = true;
+            let partners: Vec<WindowId> = self.signal.partners(id).collect();
+            for p in partners {
+                self.signal.cut(id, p);
+            }
+        }
+    }
+
+    pub fn is_settings(&self, id: WindowId) -> bool {
+        self.stack
+            .iter()
+            .chain(self.away.iter())
+            .any(|e| e.id == id && e.settings)
+    }
+
+    /// The centre of the Settings bead, in the bottom-right corner.
+    pub fn corner_bead_point(&self) -> Point {
+        let extra = (CORNER_BEAD_SCALE - 1.0) * BEAD_SIZE / 2.0;
+        Point::new(
+            self.size.w - BEAD_MARGIN - extra,
+            self.size.h - BEAD_MARGIN - extra,
+        )
     }
 
     pub fn cut(&mut self, a: WindowId, b: WindowId) -> bool {
@@ -484,6 +533,9 @@ impl Page {
     /// corner, in the order they were put away.
     pub fn bead_position(&self, id: WindowId) -> Option<Point> {
         let e = self.away.iter().find(|e| e.id == id)?;
+        if e.settings {
+            return Some(self.corner_bead_point());
+        }
         let partner = self.signal.partners(id).find_map(|p| self.drop(p));
         if let Some(partner) = partner {
             let toward = if e.drop.centre == partner.centre {
@@ -516,9 +568,10 @@ impl Page {
             .iter()
             .filter(|b| !self.signal.partners(b.id).any(|p| self.index(p).is_some()))
             .filter(|b| !self.signal.linked(b.id, WindowId::WHEEL))
+            .filter(|b| !b.settings)
             .position(|b| b.id == id)?;
         Some(Point::new(
-            self.size.w - BEAD_MARGIN - slot as f64 * BEAD_SPACING,
+            self.corner_bead_point().x - CORNER_ROW_GAP - slot as f64 * BEAD_SPACING,
             self.size.h - BEAD_MARGIN,
         ))
     }
@@ -571,9 +624,15 @@ impl Page {
 
     /// The bead under a point.
     pub fn bead_at(&self, p: Point) -> Option<WindowId> {
-        self.away.iter().rev().map(|e| e.id).find(|&id| {
-            self.bead_position(id)
-                .is_some_and(|b| ((b.x - p.x).powi(2) + (b.y - p.y).powi(2)).sqrt() <= BEAD_HIT)
+        self.away.iter().rev().find_map(|e| {
+            let hit = if e.settings {
+                CORNER_BEAD_HIT
+            } else {
+                BEAD_HIT
+            };
+            self.bead_position(e.id)
+                .is_some_and(|b| ((b.x - p.x).powi(2) + (b.y - p.y).powi(2)).sqrt() <= hit)
+                .then_some(e.id)
         })
     }
 
@@ -1193,20 +1252,62 @@ mod tests {
     }
 
     #[test]
-    fn an_unwired_bead_goes_to_the_bottom_right_corner() {
+    fn parked_beads_sit_left_of_the_corner_bead() {
+        let mut page = three();
+        page.put_away(WindowId(1));
+        page.put_away(WindowId(3));
+        let c = page.corner_bead_point();
+        assert_eq!(
+            page.bead_position(WindowId(1)),
+            Some(Point::new(c.x - CORNER_ROW_GAP, PAGE.h - BEAD_MARGIN))
+        );
+        assert_eq!(
+            page.bead_position(WindowId(3)),
+            Some(Point::new(
+                c.x - CORNER_ROW_GAP - BEAD_SPACING,
+                PAGE.h - BEAD_MARGIN
+            ))
+        );
+    }
+
+    #[test]
+    fn the_settings_drop_puts_away_into_the_corner_bead_and_is_never_wired() {
+        let mut page = three();
+        page.set_settings(WindowId(2));
+        assert!(page.is_settings(WindowId(2)));
+        assert!(!page.link(WindowId(1), WindowId(2), WireKind::Manual));
+        assert!(!page.link(WindowId::WHEEL, WindowId(2), WireKind::Manual));
+        page.put_away(WindowId(2));
+        page.put_away(WindowId(1));
+        let c = page.corner_bead_point();
+        assert_eq!(page.bead_position(WindowId(2)), Some(c));
+        // It takes no slot in the row.
+        assert_eq!(
+            page.bead_position(WindowId(1)).unwrap().x,
+            c.x - CORNER_ROW_GAP
+        );
+        // Clicking anywhere on the larger bead finds it.
+        assert_eq!(page.bead_at(Point::new(c.x + 14.0, c.y)), Some(WindowId(2)));
+    }
+
+    #[test]
+    fn marking_the_settings_drop_cuts_its_wires() {
+        let mut page = three();
+        assert!(page.link(WindowId(1), WindowId(2), WireKind::Opened));
+        page.set_settings(WindowId(2));
+        assert!(page.wire_paths().is_empty());
+    }
+
+    #[test]
+    fn an_unwired_bead_goes_to_the_bottom_row() {
         let mut page = three();
         page.put_away(WindowId(1));
         page.put_away(WindowId(3));
         let first = page.bead_position(WindowId(1)).unwrap();
         let second = page.bead_position(WindowId(3)).unwrap();
-        assert_eq!(
-            first,
-            Point::new(PAGE.w - BEAD_MARGIN, PAGE.h - BEAD_MARGIN)
-        );
-        assert_eq!(
-            second,
-            Point::new(PAGE.w - BEAD_MARGIN - BEAD_SPACING, PAGE.h - BEAD_MARGIN)
-        );
+        let row = page.corner_bead_point().x - CORNER_ROW_GAP;
+        assert_eq!(first, Point::new(row, PAGE.h - BEAD_MARGIN));
+        assert_eq!(second, Point::new(row - BEAD_SPACING, PAGE.h - BEAD_MARGIN));
         assert_eq!(page.bead_at(second), Some(WindowId(3)));
         assert_eq!(page.bead_at(Point::new(10.0, 10.0)), None);
     }
@@ -1233,7 +1334,10 @@ mod tests {
         page.put_away(WindowId(3));
         assert_eq!(
             page.bead_position(WindowId(3)),
-            Some(Point::new(PAGE.w - BEAD_MARGIN, PAGE.h - BEAD_MARGIN))
+            Some(Point::new(
+                page.corner_bead_point().x - CORNER_ROW_GAP,
+                PAGE.h - BEAD_MARGIN
+            ))
         );
         // A wire between two beads isn't drawn.
         page.link(WindowId(2), WindowId(3), WireKind::Manual);

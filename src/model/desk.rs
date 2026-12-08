@@ -36,6 +36,8 @@ pub struct Desk {
     monitors: Vec<Monitor>,
     /// The monitor whose page holds the focused drop (or was last used).
     active: usize,
+    /// The Settings window (see `set_settings`).
+    settings: Option<WindowId>,
 }
 
 impl Desk {
@@ -92,6 +94,9 @@ impl Desk {
         if let Some(f) = gone.page.focused {
             target.focus(f);
         }
+        if let Some(id) = self.settings {
+            self.remark_settings(id);
+        }
         self.active = if gone.page.focused.is_some() {
             0
         } else if self.active > i {
@@ -137,6 +142,44 @@ impl Desk {
             self.monitors[i].page.place_top_left(id);
             self.active = i;
         }
+    }
+
+    /// Mark the Settings window (it keeps the mark on any page).
+    pub fn set_settings(&mut self, id: WindowId) {
+        self.settings = Some(id);
+        self.remark_settings(id);
+    }
+
+    pub fn is_settings(&self, id: WindowId) -> bool {
+        self.settings == Some(id) && self.index_of(id).is_some()
+    }
+
+    /// The Settings window, if one is showing or put away.
+    pub fn settings_window(&self) -> Option<WindowId> {
+        self.settings.filter(|&id| self.index_of(id).is_some())
+    }
+
+    /// A page forgets the mark when a window moves to another page.
+    fn remark_settings(&mut self, id: WindowId) {
+        if self.settings == Some(id)
+            && let Some(i) = self.index_of(id)
+        {
+            self.monitors[i].page.set_settings(id);
+        }
+    }
+
+    /// The Settings bead's centre: the first page's bottom-right corner.
+    pub fn corner_bead_point(&self) -> Point {
+        self.monitors.first().map_or(Point::new(0.0, 0.0), |m| {
+            m.to_desk(m.page.corner_bead_point())
+        })
+    }
+
+    /// Whether `p` is on the Settings bead.
+    pub fn corner_bead_at(&self, p: Point) -> bool {
+        let c = self.corner_bead_point();
+        !self.monitors.is_empty()
+            && ((c.x - p.x).powi(2) + (c.y - p.y).powi(2)).sqrt() <= super::CORNER_BEAD_HIT
     }
 
     pub fn is_gadget(&self, id: WindowId) -> bool {
@@ -206,6 +249,7 @@ impl Desk {
                 moved.centre = m.to_page(centre);
                 m.page.place(id, moved);
                 self.active = to;
+                self.remark_settings(id);
             }
             None => self.monitors[from].page.move_by(id, dx, dy),
         }
@@ -247,6 +291,7 @@ impl Desk {
             };
             self.monitors[from].page.remove(id);
             self.monitors[to].page.place(id, drop);
+            self.remark_settings(id);
         }
         self.active = to;
         self.monitors[to].page.place_beside(id, opener)
@@ -646,6 +691,32 @@ mod tests {
             assert!(d.is_gadget(id), "{id:?}");
             assert!(d.drop(id).unwrap().round);
         }
+    }
+
+    #[test]
+    fn the_settings_drop_stays_settings_on_another_page() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(100.0, 100.0));
+        d.set_settings(WindowId(1));
+        let before = d.drop(WindowId(1)).unwrap().centre;
+        d.move_by(WindowId(1), 1700.0 - before.x, 0.0);
+        assert_eq!(d.monitor_of(WindowId(1)), Some("DP-1"));
+        assert!(d.is_settings(WindowId(1)));
+        d.remove_monitor("DP-1");
+        assert!(d.is_settings(WindowId(1)));
+        d.put_away(WindowId(1));
+        assert_eq!(d.bead_position(WindowId(1)), Some(d.corner_bead_point()));
+    }
+
+    #[test]
+    fn the_corner_bead_is_on_the_first_page() {
+        let d = two();
+        let c = d.corner_bead_point();
+        assert!(d.corner_bead_at(c));
+        assert!(d.corner_bead_at(Point::new(c.x - 15.0, c.y)));
+        assert!(!d.corner_bead_at(Point::new(c.x - 20.0, c.y)));
+        let w = d.primary_size().w;
+        assert!(c.x < w && c.x > w - 60.0, "{c:?}");
     }
 
     #[test]

@@ -89,6 +89,11 @@ pub fn is_gadget(app_id: &str) -> bool {
     app_id == "safyre-battery"
 }
 
+/// Safyre Settings: its drop opens from, and goes away into, the corner bead.
+pub fn is_settings_app(app_id: &str) -> bool {
+    app_id == "safyre-settings"
+}
+
 /// Helpers that open a window only to be invisible (Plasma hides them):
 /// they get no drop.
 pub fn is_hidden_helper(app_id: &str) -> bool {
@@ -341,6 +346,8 @@ mod tests {
         assert!(is_terminal("safyre-terminal"));
         assert!(!is_terminal("firefox"));
         assert!(is_hidden_helper("xwaylandvideobridge"));
+        assert!(is_settings_app("safyre-settings"));
+        assert!(!is_settings_app("systemsettings"));
         assert!(!is_hidden_helper("firefox"));
         assert!(is_gadget("safyre-battery"));
         assert!(!is_gadget("kitty"));
