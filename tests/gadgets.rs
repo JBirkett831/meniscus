@@ -414,3 +414,21 @@ fn a_gadget_that_comes_back_gets_a_new_number() {
     eventually(&meniscus, |s| s.page.drop(B).is_some());
     assert!(read_until(&mut stream, wait, |f| f[0] == 1.0).is_some());
 }
+
+#[test]
+fn a_gadget_chooses_its_own_first_size() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _g = client.mapped_toplevel_with_app_id_sized(GADGET, 220, 220);
+    assert_eq!(client.state.configure_sizes.first(), Some(&(0, 0)));
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let w = snap.page.drop(A).unwrap().content.w;
+    assert!((w - 220.0).abs() <= 1.0, "content width {w}");
+
+    // Control: any other app still gets a real size to start with.
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _o = client.mapped_toplevel_with_app_id_sized("other.app", 220, 220);
+    let (w, h) = client.state.configure_sizes[0];
+    assert!(w > 0 && h > 0, "first configure {w}x{h}");
+}

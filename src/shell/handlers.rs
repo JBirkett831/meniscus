@@ -132,6 +132,19 @@ impl MeniscusState {
             return;
         };
         if !toplevel.is_initial_configure_sent() {
+            // A gadget knows its own size: let it choose.
+            let gadget =
+                smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
+                })
+                .as_deref()
+                .is_some_and(crate::model::bindings::is_gadget);
+            if gadget {
+                toplevel.with_pending_state(|s| s.size = None);
+            }
             toplevel.send_configure();
             return;
         }
