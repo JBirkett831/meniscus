@@ -766,33 +766,56 @@ fn connect_screen(
         tracing::warn!(monitor = monitor.name, "no free display controller for it");
         return;
     };
-    let mode = wanted_mode(monitor, &display);
-    let (w, h) = mode.size();
-    let scale = wanted_scale(monitor, &mode, &display);
-    let size = (w as i32, h as i32);
-    let output = if first {
-        state.set_output_mode(size, scale);
-        state.output.clone()
-    } else {
-        state.add_monitor(&monitor.name, size, scale)
+    // The settings' mode, and if the monitor won't show it, its own.
+    let wanted = wanted_mode(monitor, &display);
+    let mut tries = vec![wanted];
+    if wanted != monitor.mode {
+        tries.push(monitor.mode);
+    }
+    let mut lit = None;
+    for mode in tries {
+        let (w, h) = mode.size();
+        let scale = wanted_scale(monitor, &mode, &display);
+        let size = (w as i32, h as i32);
+        let output = if first {
+            state.set_output_mode(size, scale);
+            state.output.clone()
+        } else {
+            state.add_monitor(&monitor.name, size, scale)
+        };
+        tracing::info!(
+            monitor = monitor.name,
+            output = output.name(),
+            w,
+            h,
+            scale,
+            "monitor"
+        );
+        let result = manager.initialize_output::<GlesRenderer, MeniscusElement>(
+            crtc,
+            mode,
+            &[monitor.connector],
+            &output,
+            None,
+            renderer,
+            &DrmOutputRenderElements::default(),
+        );
+        let failed = result.is_err();
+        lit = Some((result, mode, scale, output));
+        if !failed {
+            break;
+        }
+        if mode != monitor.mode {
+            tracing::warn!(
+                monitor = monitor.name,
+                mode = %mode_name(&mode),
+                "the monitor won't show the settings' mode; trying its own"
+            );
+        }
+    }
+    let Some((lit, mode, scale, output)) = lit else {
+        return;
     };
-    tracing::info!(
-        monitor = monitor.name,
-        output = output.name(),
-        w,
-        h,
-        scale,
-        "monitor"
-    );
-    let lit = manager.initialize_output::<GlesRenderer, MeniscusElement>(
-        crtc,
-        mode,
-        &[monitor.connector],
-        &output,
-        None,
-        renderer,
-        &DrmOutputRenderElements::default(),
-    );
     match lit {
         Ok(drm_output) => {
             screens.push(Screen {
