@@ -149,3 +149,48 @@ fn closing_settings_shrinks_it_into_the_corner() {
         vec![MotionKind::PutAway { to: corner(&snap) }]
     );
 }
+
+#[test]
+fn settings_from_the_wheel_still_swells_from_the_corner_and_takes_no_wire() {
+    let meniscus = Headless::start();
+    meniscus.set_clock(1_000);
+    let mut client = Client::connect(&meniscus);
+    // Started from the wheel, as this process.
+    meniscus.wheel_launch(std::process::id());
+    let _s = client.mapped_toplevel_with_app_id(SETTINGS);
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    assert!(!snap.page.signal().linked(WindowId::WHEEL, A));
+    assert_eq!(
+        kind_of(&snap, A),
+        Some(MotionKind::Restore {
+            from: corner(&snap)
+        })
+    );
+    // The launch is used up: the next window isn't hung on the wheel.
+    let _b = client.mapped_toplevel();
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(snap.page.drop(B).is_some());
+    assert!(!snap.page.signal().linked(WindowId::WHEEL, B));
+}
+
+#[test]
+fn settings_closing_while_put_away_leaves_the_corner_bead_working() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let s = client.mapped_toplevel_with_app_id(SETTINGS);
+    eventually(&meniscus, |s| s.page.focused() == Some(A));
+    alt(&meniscus, KEY_M);
+    eventually(&meniscus, |s| s.page.is_away(A));
+    s.toplevel.destroy();
+    s.xdg_surface.destroy();
+    s.surface.destroy();
+    client.roundtrip();
+    let snap = eventually(&meniscus, |s| !s.page.is_away(A));
+    assert!(!snap.page.is_away(A));
+    assert!(snap.page.beads().is_empty());
+    assert!(snap.desk.corner_bead_at(corner(&snap)));
+    click(&meniscus, corner(&snap));
+    let snap = eventually(&meniscus, |s| spawned_settings(s) == 1);
+    assert_eq!(spawned_settings(&snap), 1);
+}
