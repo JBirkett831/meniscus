@@ -13,6 +13,7 @@ pub mod outputs;
 pub mod ring;
 pub mod settings;
 pub mod shape;
+pub mod shape_feed;
 pub mod signal;
 pub mod view;
 

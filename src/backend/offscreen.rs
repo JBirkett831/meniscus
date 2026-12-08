@@ -544,6 +544,8 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     state.set_output_mode((w, h), scale);
     state.watch_settings();
+    // Apps started here can follow their drops as in a real session.
+    state.serve_motion_default();
     // For checking how the hardware backend draws the pointer.
     state.draw_cursor = std::env::var_os("MENISCUS_DRAW_CURSOR").is_some();
     state.advertise_dmabuf(&display, &renderer.borrow());

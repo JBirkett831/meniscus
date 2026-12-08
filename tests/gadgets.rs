@@ -523,3 +523,102 @@ fn a_motion_socket_someone_else_took_over_is_left_alone() {
     drop(meniscus);
     assert!(path.exists());
 }
+
+/// Raw lines read from the motion socket until `want` matches one (or
+/// `wait` is up).
+fn read_line_until(
+    stream: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+    wait: std::time::Duration,
+    mut want: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    use std::io::BufRead;
+    let end = std::time::Instant::now() + wait;
+    loop {
+        let left = end.checked_duration_since(std::time::Instant::now())?;
+        stream
+            .get_ref()
+            .set_read_timeout(Some(left.max(std::time::Duration::from_millis(1))))
+            .unwrap();
+        let mut line = String::new();
+        match stream.read_line(&mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) if want(&line) => return Some(line),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// `shape <n> <a> <b> <exponent>` as numbers, if it is a shape line.
+fn shape_fields(line: &str) -> Option<Vec<f64>> {
+    let rest = line.strip_prefix("shape ")?;
+    let fields: Vec<f64> = rest
+        .split_whitespace()
+        .map(|f| f.parse().unwrap())
+        .collect();
+    assert_eq!(fields.len(), 4, "{line:?}");
+    Some(fields)
+}
+
+#[test]
+fn shape_request_turns_on_shape_lines() {
+    use std::io::Write;
+    let path = motion_socket("shape");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let mut asker = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    asker.write_all(b"hello\nshape\n").unwrap();
+    let mut asker = std::io::BufReader::new(asker);
+    let quiet = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut quiet = std::io::BufReader::new(quiet);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    // A normal window first, then a gadget: in mapping order 0 and 1.
+    let _a = client.mapped_toplevel();
+    let _g = client.mapped_toplevel_with_app_id(GADGET);
+    let snap = eventually(&meniscus, |s| {
+        s.page.drop(A).is_some() && s.page.drop(B).is_some() && !s.animating
+    });
+    // Its outline in the app's own pixels: the drop's inner half-size scaled
+    // from the drop's content to the WIN_W x WIN_H the app drew.
+    let drop = snap.page.drop(A).unwrap();
+    let (w, h) = meniscus::backend::none::SIZE;
+    let page = meniscus::model::Size::new(w as f64, h as f64);
+    let inner = drop.inner_half(page);
+    let a = inner.w * common::WIN_W as f64 / drop.content.w;
+    let b = inner.h * common::WIN_H as f64 / drop.content.h;
+    let n = drop.exponent(page);
+    let wait = std::time::Duration::from_secs(3);
+    let line = read_line_until(&mut asker, wait, |l| {
+        shape_fields(l)
+            .is_some_and(|f| f[0] == 0.0 && (f[1] - a).abs() <= 0.1 && (f[2] - b).abs() <= 0.1)
+    })
+    .unwrap_or_else(|| panic!("no shape line for the normal window ({a}, {b}, {n})"));
+    let f = shape_fields(&line).unwrap();
+    assert!((f[3] - n).abs() <= 0.001, "{line:?}");
+    // The gadget gets shape lines too, under the number of its motion lines.
+    assert!(
+        read_line_until(&mut asker, wait, |l| l.starts_with("shape 1 ")).is_some(),
+        "no shape line for the gadget"
+    );
+    let c = snap.page.drop(B).unwrap().centre;
+    plain_drag(&meniscus, c, 100.0, 0.0);
+    assert!(
+        read_line_until(&mut asker, wait, |l| l.starts_with("1 ")).is_some(),
+        "no motion line for the gadget"
+    );
+    // A client that didn't ask hears only its gadget's motion, numbered as before.
+    let mut lines = Vec::new();
+    read_line_until(&mut quiet, std::time::Duration::from_millis(500), |l| {
+        lines.push(l.to_string());
+        false
+    });
+    assert!(!lines.is_empty());
+    for line in &lines {
+        let fields: Vec<f64> = line
+            .split_whitespace()
+            .map(|f| f.parse().expect("only motion lines"))
+            .collect();
+        assert_eq!(fields.len(), 5, "{line:?}");
+        assert_eq!(fields[0], 0.0, "{line:?}");
+    }
+}

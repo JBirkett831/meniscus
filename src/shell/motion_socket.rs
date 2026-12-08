@@ -2,6 +2,10 @@
 //! tells them. Each connection hears, one line per changed frame, where the
 //! drops of its own gadget windows are drawn (see `model::motion_feed`).
 //! A connection that stops reading is dropped: meniscus never waits on it.
+//!
+//! Any app may also ask for its windows' visible outlines by sending the line
+//! `shape`: from then on it hears `shape <n> <a> <b> <exponent>` lines for
+//! all its windows (see `model::shape_feed`).
 
 use std::{
     collections::HashMap,
@@ -13,13 +17,25 @@ use std::{
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
 use super::MeniscusState;
-use crate::model::{Point, WindowId, motion_feed::MotionFeed};
+use crate::model::{Point, Size, WindowId, motion_feed::MotionFeed, shape_feed::ShapeFeed};
 
 /// Most bytes kept for a connection that isn't reading before it is dropped.
 const MAX_UNSENT: usize = 64 * 1024;
 
-/// A gadget window: its process, and its centre on its page and diameter.
-type Gadget = (WindowId, Option<u32>, Option<(Point, f64)>);
+/// Most bytes read from a connection per frame.
+const MAX_READ: usize = 4 * 1024;
+/// Longest line a connection may send; longer ones are ignored.
+const MAX_LINE: usize = 64;
+
+/// A window this frame: its process, whether it is a gadget, its centre on
+/// its page and diameter, and its outline in its app's surface px.
+struct Shown {
+    id: WindowId,
+    pid: Option<u32>,
+    gadget: bool,
+    circle: Option<(Point, f64)>,
+    outline: Option<(f64, f64, f64)>,
+}
 
 /// One connection: its process, its windows' numbers, and what it hasn't
 /// taken yet.
@@ -27,9 +43,14 @@ pub(crate) struct Subscriber {
     stream: UnixStream,
     pid: u32,
     feed: MotionFeed,
+    /// Asked for shape lines (all its windows, not only gadgets).
+    wants_shape: bool,
+    shapes: ShapeFeed,
     numbers: HashMap<WindowId, usize>,
     next: usize,
     unsent: Vec<u8>,
+    /// The start of a line it is still sending.
+    unread: Vec<u8>,
 }
 
 impl Subscriber {
@@ -41,6 +62,30 @@ impl Subscriber {
             Ok((0, _)) => true,
             Ok(_) => false,
             Err(err) => err != rustix::io::Errno::AGAIN && err != rustix::io::Errno::INTR,
+        }
+    }
+
+    /// Reads what it sent without waiting (at most `MAX_READ` bytes), and
+    /// notes a `shape` line. Anything else is ignored.
+    fn read(&mut self) {
+        let mut buf = [0u8; MAX_READ];
+        let n =
+            match rustix::net::recv(&self.stream, &mut buf[..], rustix::net::RecvFlags::DONTWAIT) {
+                Ok((n, _)) => n,
+                Err(_) => return,
+            };
+        for &byte in &buf[..n] {
+            if byte != b'\n' {
+                // A line too long to be `shape` is kept short; it can't match.
+                if self.unread.len() <= MAX_LINE {
+                    self.unread.push(byte);
+                }
+                continue;
+            }
+            if self.unread == b"shape" {
+                self.wants_shape = true;
+            }
+            self.unread.clear();
         }
     }
 
@@ -159,58 +204,89 @@ impl MeniscusState {
             stream,
             pid,
             feed: MotionFeed::new(),
+            wants_shape: false,
+            shapes: ShapeFeed::new(),
             numbers: HashMap::new(),
             next: 0,
             unsent: Vec::new(),
+            unread: Vec::new(),
         });
         // Its first line comes with the next frame.
         self.needs_redraw = true;
     }
 
-    /// Tell every subscriber where its gadget drops are drawn this frame.
+    /// Tell every subscriber where its gadget drops are drawn this frame,
+    /// and those that asked the outlines of all their windows.
     pub(crate) fn feed_motion(&mut self) {
         if self.motion_subscribers.is_empty() {
             return;
         }
         let time = self.motion_now();
-        // Gadget windows, in mapping order, with their process and where
-        // they are drawn.
-        let mut gadgets: Vec<Gadget> = self
+        let mut subscribers = std::mem::take(&mut self.motion_subscribers);
+        for s in &mut subscribers {
+            s.read();
+        }
+        let any_shape = subscribers.iter().any(|s| s.wants_shape);
+        // Windows in mapping order, with their process and where they are
+        // drawn.
+        let mut shown: Vec<Shown> = self
             .windows
             .iter()
             .map(|(id, _)| *id)
-            .filter(|&id| self.desk.is_gadget(id))
-            .map(|id| (id, self.window_pid(id), self.page_circle(id)))
+            .map(|id| {
+                let gadget = self.desk.is_gadget(id);
+                Shown {
+                    id,
+                    pid: self.window_pid(id),
+                    gadget,
+                    circle: if gadget { self.page_circle(id) } else { None },
+                    outline: if any_shape {
+                        self.surface_outline(id)
+                    } else {
+                        None
+                    },
+                }
+            })
+            .filter(|w| w.gadget || any_shape)
             .collect();
-        gadgets.sort_by_key(|(id, _, _)| *id);
-        let mut subscribers = std::mem::take(&mut self.motion_subscribers);
+        shown.sort_by_key(|w| w.id);
         subscribers.retain_mut(|s| {
+            // A subscriber's windows: its gadgets, or all of them if it
+            // asked for shape.
+            let mine = |w: &Shown| w.pid == Some(s.pid) && (w.gadget || s.wants_shape);
             // Windows that went away are forgotten, their numbers not reused.
             let gone: Vec<WindowId> = s
                 .numbers
                 .keys()
-                .filter(|id| !gadgets.iter().any(|(g, _, _)| g == *id))
+                .filter(|id| !shown.iter().any(|w| w.id == **id && mine(w)))
                 .copied()
                 .collect();
             for id in gone {
                 if let Some(n) = s.numbers.remove(&id) {
                     s.feed.forget(n);
+                    s.shapes.forget(n);
                 }
             }
             let mut drops = Vec::new();
-            for &(id, pid, circle) in &gadgets {
-                if pid != Some(s.pid) {
-                    continue;
-                }
-                let number = *s.numbers.entry(id).or_insert_with(|| {
+            let mut shapes = Vec::new();
+            for w in shown.iter().filter(|w| mine(w)) {
+                let number = *s.numbers.entry(w.id).or_insert_with(|| {
                     s.next += 1;
                     s.next - 1
                 });
-                if let Some((centre, diameter)) = circle {
+                if let Some((centre, diameter)) = w.circle {
                     drops.push((number, centre, diameter));
+                }
+                if s.wants_shape
+                    && let Some((a, b, n)) = w.outline
+                {
+                    shapes.push((number, a, b, n));
                 }
             }
             for line in s.feed.lines(time, &drops) {
+                s.unsent.extend_from_slice(line.as_bytes());
+            }
+            for line in s.shapes.lines(&shapes) {
                 s.unsent.extend_from_slice(line.as_bytes());
             }
             let keep = s.send();
@@ -220,6 +296,24 @@ impl MeniscusState {
             keep
         });
         self.motion_subscribers = subscribers;
+    }
+
+    /// The part of an app that shows, in the app's own surface px: the
+    /// half-width and half-height of the superellipse centred on its
+    /// surface, and its exponent.
+    pub fn surface_outline(&self, id: WindowId) -> Option<(f64, f64, f64)> {
+        let drop = self.drawn_drop(id)?;
+        let page = self.desk.size_of(id)?;
+        let app = self.app_size(id)?;
+        if app.w < 1.0 || app.h < 1.0 || drop.content.w <= 0.0 || drop.content.h <= 0.0 {
+            return None;
+        }
+        let inner: Size = drop.inner_half(page);
+        Some((
+            inner.w * app.w / drop.content.w,
+            inner.h * app.h / drop.content.h,
+            drop.exponent(page),
+        ))
     }
 
     /// Where a drop is drawn on its own page: centre and diameter.
