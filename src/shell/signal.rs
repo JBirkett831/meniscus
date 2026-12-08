@@ -118,7 +118,10 @@ impl MeniscusState {
             }
             None
         });
-        let pick = by_pid.or_else(|| self.desk.partners(id).is_empty().then_some(0));
+        // A gadget only takes a launch that is truly its own.
+        let pick = by_pid.or_else(|| {
+            (!self.desk.is_gadget(id) && self.desk.partners(id).is_empty()).then_some(0)
+        });
         let Some(i) = pick else {
             return;
         };

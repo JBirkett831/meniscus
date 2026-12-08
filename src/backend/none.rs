@@ -69,6 +69,8 @@ enum Command {
     RemoveMonitor(String),
     AppDirs(Vec<std::path::PathBuf>),
     MemoryFile(std::path::PathBuf),
+    /// A launch from the wheel, as if started with this process id.
+    WheelLaunch(u32),
     Clock(u64),
     SetMotion(bool),
     /// Answered once everything sent before it has been handled.
@@ -184,6 +186,11 @@ impl Headless {
     /// Keep drop memory in this file (read now, saved when quiet and on stop).
     pub fn use_memory_file(&self, path: std::path::PathBuf) {
         self.send_and_wait(Command::MemoryFile(path));
+    }
+
+    /// Pretend the wheel just started a process with this id.
+    pub fn wheel_launch(&self, pid: u32) {
+        self.send_and_wait(Command::WheelLaunch(pid));
     }
 
     /// Set the motion clock (ms). From then on time only moves when a test
@@ -307,6 +314,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::RemoveMonitor(name) => state.remove_monitor(&name),
         Command::AppDirs(dirs) => state.app_dirs = dirs,
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
+        Command::WheelLaunch(pid) => state.wheel_launches.push((pid, std::time::Instant::now())),
         Command::SetMotion(on) => state.motion_enabled = on,
         Command::Barrier(reply) => {
             let _ = reply.send(());

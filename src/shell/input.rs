@@ -720,7 +720,10 @@ impl MeniscusState {
                 if self.layer_focus.take().is_some() {
                     self.sync_focus();
                 }
-                if button == BTN_LEFT && self.bindings.modifier_held(self.mods()) {
+                if button == BTN_LEFT
+                    && (self.bindings.modifier_held(self.mods()) || self.desk.is_gadget(id))
+                {
+                    // (A gadget moves on a plain drag; the app never sees it.)
                     self.desk.focus(id);
                     self.sync_focus();
                     self.input.drag = Some(id);

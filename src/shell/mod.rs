@@ -938,6 +938,25 @@ impl MeniscusState {
                     .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
             })
         });
+        // One gadget of a kind: the newcomer is asked to close and gets no
+        // drop; the one already here comes forward.
+        if let Some(app) = app_id.as_deref().filter(|a| is_gadget(a))
+            && let Some(first) = self
+                .memory
+                .app_ids
+                .iter()
+                .find_map(|(k, a)| (a == app).then_some(*k))
+        {
+            tracing::info!(?app_id, ?first, "a second gadget: closing it");
+            if let Some(t) = window.toplevel() {
+                t.send_close();
+            }
+            self.restore(first);
+            self.desk.focus(first);
+            self.sync_focus();
+            self.needs_redraw = true;
+            return;
+        }
         tracing::info!(?id, ?app_id, w = geo.size.w, h = geo.size.h, "window shown");
         let pointer = from_spoint(self.input.pointer);
         self.desk
