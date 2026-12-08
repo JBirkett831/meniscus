@@ -544,8 +544,15 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     state.set_output_mode((w, h), scale);
     state.watch_settings();
-    // Apps started here can follow their drops as in a real session.
-    state.serve_motion_default();
+    // Apps started here can follow their drops as in a real session, unless
+    // a real session is serving the socket (it is never taken over).
+    let live_socket = crate::shell::motion_socket::default_path()
+        .is_some_and(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
+    if live_socket {
+        tracing::warn!("a session already serves the motion socket: not serving it");
+    } else {
+        state.serve_motion_default();
+    }
     // For checking how the hardware backend draws the pointer.
     state.draw_cursor = std::env::var_os("MENISCUS_DRAW_CURSOR").is_some();
     state.advertise_dmabuf(&display, &renderer.borrow());

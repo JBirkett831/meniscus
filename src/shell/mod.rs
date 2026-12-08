@@ -10,7 +10,7 @@ pub mod layers;
 pub mod lock;
 pub mod memory;
 pub mod motion;
-mod motion_socket;
+pub(crate) mod motion_socket;
 pub mod render;
 mod reopen;
 pub mod screencopy;
