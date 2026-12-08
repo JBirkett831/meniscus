@@ -41,7 +41,10 @@ impl FromStr for Mode {
         let mode = Mode {
             w: n(w)?,
             h: n(h)?,
-            refresh_mhz: n(hz)?.checked_mul(1000).ok_or(())? + n(frac)?,
+            refresh_mhz: n(hz)?
+                .checked_mul(1000)
+                .and_then(|m| m.checked_add(n(frac).ok()?))
+                .ok_or(())?,
         };
         (mode.w > 0 && mode.h > 0).then_some(mode).ok_or(())
     }
@@ -718,6 +721,7 @@ mod tests {
             "0x0@60.000",
             "axb@60.000",
             "2560x1600@-60.000",
+            "1x1@4294967.999",
         ] {
             assert!(bad.parse::<Mode>().is_err(), "{bad}");
         }
