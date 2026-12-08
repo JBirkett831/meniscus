@@ -284,3 +284,133 @@ fn a_gadget_only_takes_a_wheel_launch_that_is_its_own() {
     assert!(snap.page.signal().linked(WindowId::WHEEL, B));
     assert!(snap.page.signal().partners(A).next().is_none());
 }
+
+/// A fresh path for a motion socket.
+fn motion_socket(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("meniscus-motion-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("sock")
+}
+
+/// Lines read from the motion socket until `want` matches one (or `wait` is up).
+fn read_until(
+    stream: &mut std::io::BufReader<std::os::unix::net::UnixStream>,
+    wait: std::time::Duration,
+    want: impl Fn(&[f64]) -> bool,
+) -> Option<Vec<f64>> {
+    use std::io::BufRead;
+    let end = std::time::Instant::now() + wait;
+    loop {
+        let left = end.checked_duration_since(std::time::Instant::now())?;
+        stream
+            .get_ref()
+            .set_read_timeout(Some(left.max(std::time::Duration::from_millis(1))))
+            .unwrap();
+        let mut line = String::new();
+        match stream.read_line(&mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {
+                let fields: Vec<f64> = line
+                    .split_whitespace()
+                    .map(|f| f.parse().unwrap())
+                    .collect();
+                assert_eq!(fields.len(), 5, "{line:?}");
+                if want(&fields) {
+                    return Some(fields);
+                }
+            }
+        }
+    }
+}
+
+fn plain_drag(meniscus: &Headless, from: Point, dx: f64, dy: f64) {
+    meniscus.pointer_motion(from.x, from.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    meniscus.pointer_motion(from.x + dx / 2.0, from.y + dy / 2.0);
+    meniscus.pointer_motion(from.x + dx, from.y + dy);
+    meniscus.pointer_button(BTN_LEFT, false);
+}
+
+#[test]
+fn a_gadget_hears_its_drop_move() {
+    let path = motion_socket("hears");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut stream = std::io::BufReader::new(stream);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _g = client.mapped_toplevel_with_app_id(GADGET);
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let c = snap.page.drop(A).unwrap().centre;
+    plain_drag(&meniscus, c, 100.0, 0.0);
+    let line = read_until(&mut stream, std::time::Duration::from_secs(3), |f| {
+        (f[2] - (c.x + 100.0)).abs() <= 1.0 && (f[3] - c.y).abs() <= 1.0
+    });
+    let line = line.expect("no line with the moved centre");
+    assert_eq!(line[0], 0.0);
+    assert!((line[3] - c.y).abs() <= 1.0, "{line:?}");
+    assert!(line[4] > 0.0, "{line:?}");
+}
+
+#[test]
+fn other_windows_are_never_reported() {
+    let path = motion_socket("others");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut stream = std::io::BufReader::new(stream);
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _a = client.mapped_toplevel();
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    alt_drag(&meniscus, A, 150.0, 40.0);
+    let line = read_until(&mut stream, std::time::Duration::from_millis(300), |_| true);
+    assert_eq!(line, None);
+}
+
+#[test]
+fn a_client_that_stops_reading_is_dropped() {
+    let path = motion_socket("stops");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let _stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _g = client.mapped_toplevel_with_app_id(GADGET);
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let c = snap.page.drop(A).unwrap().centre;
+    meniscus.pointer_motion(c.x, c.y);
+    meniscus.pointer_button(BTN_LEFT, true);
+    for i in 0..2000 {
+        let dx = if i % 2 == 0 { 60.0 } else { 0.0 };
+        meniscus.pointer_motion(c.x + dx + (i % 7) as f64, c.y);
+    }
+    meniscus.pointer_button(BTN_LEFT, false);
+    let started = std::time::Instant::now();
+    let _ = meniscus.snapshot();
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn a_gadget_that_comes_back_gets_a_new_number() {
+    let path = motion_socket("again");
+    let meniscus = Headless::start();
+    meniscus.serve_motion(path.clone());
+    let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    let mut stream = std::io::BufReader::new(stream);
+    let mut client = Client::connect(&meniscus);
+    let g = client.mapped_toplevel_with_app_id(GADGET);
+    eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let wait = std::time::Duration::from_secs(3);
+    assert!(read_until(&mut stream, wait, |f| f[0] == 0.0).is_some());
+    g.toplevel.destroy();
+    g.xdg_surface.destroy();
+    g.surface.destroy();
+    client.roundtrip();
+    eventually(&meniscus, |s| s.page.drop(A).is_none());
+    let _again = client.mapped_toplevel_with_app_id(GADGET);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(read_until(&mut stream, wait, |f| f[0] == 1.0).is_some());
+}

@@ -56,6 +56,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     state.set_output_mode((physical.w, physical.h), scale);
     // Only the real session keeps drop memory (tests and screenshots don't).
     state.use_memory_file(crate::shell::memory::default_path());
+    state.serve_motion_default();
     enable_dmabuf(&mut state, &display, &backend);
     // Rebuilt whenever the window changes size or scale. GL draws bottom-up,
     // hence the flip; apps are never told about it.

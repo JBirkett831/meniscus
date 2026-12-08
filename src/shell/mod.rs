@@ -10,6 +10,7 @@ pub mod layers;
 pub mod lock;
 pub mod memory;
 pub mod motion;
+mod motion_socket;
 pub mod render;
 mod reopen;
 pub mod screencopy;
@@ -29,7 +30,9 @@ use smithay::{
     input::{Seat, SeatState, keyboard::XkbConfig},
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::{EventLoop, Interest, LoopSignal, Mode, PostAction, generic::Generic},
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic,
+        },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{Display, DisplayHandle, protocol::wl_surface::WlSurface},
     },
@@ -74,6 +77,8 @@ impl smithay::reexports::wayland_server::backend::ClientData for ClientState {}
 pub struct MeniscusState {
     pub dh: DisplayHandle,
     pub loop_signal: LoopSignal,
+    /// For sources added after start (the motion socket).
+    pub(crate) loop_handle: LoopHandle<'static, Self>,
     /// The socket apps connect to (`wayland-N`). `None` in tests.
     pub socket_name: Option<OsString>,
     pub running: bool,
@@ -192,6 +197,8 @@ pub struct MeniscusState {
     pub(crate) fake_now: Option<u64>,
     /// The window being shown right now (while its wires are made).
     pub(crate) just_shown: Vec<WindowId>,
+    /// Gadgets listening on the motion socket.
+    pub(crate) motion_subscribers: Vec<motion_socket::Subscriber>,
 }
 
 impl MeniscusState {
@@ -254,6 +261,7 @@ impl MeniscusState {
 
         let mut state = Self {
             loop_signal: event_loop.get_signal(),
+            loop_handle: event_loop.handle(),
             socket_name,
             running: true,
             needs_redraw: true,
@@ -349,6 +357,7 @@ impl MeniscusState {
             motion_enabled: motion::enabled_from_env(),
             fake_now: None,
             just_shown: Vec::new(),
+            motion_subscribers: Vec::new(),
             dh,
         };
         state.set_output_mode(output_size, 1.0);

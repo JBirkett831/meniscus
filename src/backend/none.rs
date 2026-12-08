@@ -73,6 +73,8 @@ enum Command {
     WheelLaunch(u32),
     Clock(u64),
     SetMotion(bool),
+    /// Serve the motion socket at this path.
+    ServeMotion(std::path::PathBuf),
     /// Answered once everything sent before it has been handled.
     Barrier(mpsc::Sender<()>),
     Stop,
@@ -205,6 +207,11 @@ impl Headless {
         self.send_and_wait(Command::SetMotion(on));
     }
 
+    /// Tell gadgets how their drops move, on a Unix socket at `path`.
+    pub fn serve_motion(&self, path: std::path::PathBuf) {
+        self.send_and_wait(Command::ServeMotion(path));
+    }
+
     /// Plug in another monitor (`w` x `h` physical px at `scale`), to the
     /// right of the others.
     pub fn add_monitor(&self, name: &str, w: i32, h: i32, scale: f64) {
@@ -316,6 +323,11 @@ fn run_command(state: &mut MeniscusState, command: Command) {
         Command::MemoryFile(path) => state.use_memory_file(Some(path)),
         Command::WheelLaunch(pid) => state.wheel_launches.push((pid, std::time::Instant::now())),
         Command::SetMotion(on) => state.motion_enabled = on,
+        Command::ServeMotion(path) => {
+            if let Err(err) = state.serve_motion(&path) {
+                tracing::warn!(?err, "could not serve the motion socket");
+            }
+        }
         Command::Barrier(reply) => {
             let _ = reply.send(());
         }

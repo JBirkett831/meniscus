@@ -271,6 +271,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     state.draw_cursor = true;
     state.use_memory_file(crate::shell::memory::default_path());
+    state.serve_motion_default();
     state.advertise_dmabuf(&display, &renderer.borrow());
     {
         let renderer = renderer.clone();

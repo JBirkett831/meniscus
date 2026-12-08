@@ -65,6 +65,21 @@ pub(crate) struct BackdropKey {
 pub(crate) type CachedWire = ((crate::model::Curve, u64), Vec<PixelShaderElement>);
 
 impl MeniscusState {
+    /// How a drop (`drop` on a page of size `page`) looks at `now`: moving,
+    /// or at rest.
+    fn look(&self, id: WindowId, drop: Drop, page: Size, now: u64) -> Look {
+        self.motions
+            .get(&id)
+            .map(|m| m.look(drop, page, now))
+            .unwrap_or(Look::at_rest(drop))
+    }
+
+    /// The drop as drawn right now (desk coordinates), animations included.
+    pub(crate) fn drawn_drop(&self, id: WindowId) -> Option<Drop> {
+        let (drop, page) = (self.desk.drop(id)?, self.desk.size_of(id)?);
+        Some(self.look(id, drop, page, self.motion_now()).drop)
+    }
+
     /// Layer surfaces on `layers` (topmost layer first), topmost first.
     fn layer_elements(
         &self,
@@ -503,11 +518,7 @@ impl MeniscusState {
             };
 
             // How the drop looks right now (moving, or at rest).
-            let look = self
-                .motions
-                .get(&id)
-                .map(|m| m.look(drop, page, now))
-                .unwrap_or(Look::at_rest(drop));
+            let look = self.look(id, drop, page, now);
             let shown = on(look.drop);
             let cached = shaders.as_ref().map(|shaders| {
                 let generation = backdrop.as_ref().map_or(0, |b| b.generation);
@@ -653,6 +664,7 @@ impl MeniscusState {
                 Some(output.clone())
             });
         }
+        self.feed_motion();
         self.needs_redraw = false;
     }
 }
