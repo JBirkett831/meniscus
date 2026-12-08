@@ -9,7 +9,7 @@
 //! environment it exports would point that desktop's services at meniscus.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
 
@@ -61,12 +61,12 @@ pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
 pub const POLKIT_AGENT: &str = "/usr/libexec/kf6/polkit-kde-authentication-agent-1";
 
 /// What to start for a session on Wayland socket `socket`, with X display
-/// `x_display` free for X11 apps, whether Safyre's mako config exists, and
-/// whether the polkit agent is installed.
+/// `x_display` free for X11 apps, the mako config to use (see
+/// [`mako_config`]), and whether the polkit agent is installed.
 pub fn plan(
     socket: &str,
     x_display: Option<u32>,
-    mako_config: bool,
+    mako_config: Option<&str>,
     polkit_agent: bool,
 ) -> SessionPlan {
     let mut helpers = Vec::new();
@@ -82,8 +82,8 @@ pub fn plan(
         unset.push("DISPLAY".to_string());
     }
     let mut mako = vec!["mako".to_string()];
-    if mako_config {
-        mako.extend(["-c".to_string(), MAKO_CONFIG.to_string()]);
+    if let Some(config) = mako_config {
+        mako.extend(["-c".to_string(), config.to_string()]);
     }
     helpers.push(mako);
     if polkit_agent {
@@ -166,6 +166,65 @@ pub fn swayidle(power: crate::model::settings::Power) -> Vec<String> {
     argv
 }
 
+/// The user's own mako config (`$XDG_CONFIG_HOME/mako/config`), where
+/// Safyre Settings keeps do-not-disturb and silenced apps.
+pub fn user_mako_config() -> Option<PathBuf> {
+    config_home().map(|d| d.join("mako/config"))
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+/// Which config mako starts with. The user's own when there is one (it
+/// includes Safyre's, so the look stays); with only Safyre's installed, a
+/// user config holding just `include=<Safyre's>` is made first, so Safyre
+/// Settings can add to it and `makoctl reload` picks that up. `user_exists`
+/// and `system_exists` say what is on disk; returns the path and whether the
+/// user file must be created.
+pub fn mako_config(
+    user: Option<&Path>,
+    user_exists: bool,
+    system_exists: bool,
+) -> (Option<String>, bool) {
+    match user {
+        Some(u) if user_exists => (Some(u.to_string_lossy().into_owned()), false),
+        Some(u) if system_exists => (Some(u.to_string_lossy().into_owned()), true),
+        _ if system_exists => (Some(MAKO_CONFIG.to_string()), false),
+        _ => (None, false),
+    }
+}
+
+/// The language and format variables in a `locale.conf` (`KEY=value`
+/// lines, values maybe quoted): only `LANG`, `LANGUAGE` and `LC_*`.
+pub fn locale_vars(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (k, v) = line.trim().split_once('=')?;
+            let k = k.trim();
+            let ok = k == "LANG"
+                || k == "LANGUAGE"
+                || (k.starts_with("LC_") && k[3..].chars().all(|c| c.is_ascii_uppercase()));
+            let v = v.trim().trim_matches('"').trim_matches('\'');
+            (ok && !v.is_empty() && !v.contains(char::is_whitespace))
+                .then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// The user's `~/.config/locale.conf` (written by Safyre Settings'
+/// Language & Region page), read once when the session starts.
+pub fn user_locale() -> Vec<(String, String)> {
+    config_home()
+        .and_then(|d| std::fs::read_to_string(d.join("locale.conf")).ok())
+        .map(|t| locale_vars(&t))
+        .unwrap_or_default()
+}
+
 /// The lowest X display number with no lock file or socket in `tmp`
 /// (normally `/tmp`), from :1 (:0 is usually taken by an X server).
 pub fn free_x_display(tmp: &Path) -> Option<u32> {
@@ -187,12 +246,32 @@ impl MeniscusState {
             return;
         };
         let x = free_x_display(Path::new("/tmp"));
-        let plan = plan(
+        let user_mako = user_mako_config();
+        let (mako, create) = mako_config(
+            user_mako.as_deref(),
+            user_mako.as_deref().is_some_and(Path::is_file),
+            Path::new(MAKO_CONFIG).is_file(),
+        );
+        if create && let Some(path) = &user_mako {
+            let made = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(path, format!("include={MAKO_CONFIG}\n")));
+            if let Err(err) = made {
+                tracing::warn!(%err, ?path, "could not make the user mako config");
+            }
+        }
+        let mut plan = plan(
             &socket.to_string_lossy(),
             x,
-            Path::new(MAKO_CONFIG).is_file(),
+            mako.as_deref(),
             Path::new(POLKIT_AGENT).is_file(),
         );
+        // Language and formats for D-Bus/systemd-started apps, and (below)
+        // for apps meniscus starts.
+        self.locale = user_locale();
+        plan.export
+            .extend(self.locale.iter().map(|(k, v)| format!("{k}={v}")));
         tracing::info!(?plan.x_display, "starting the session");
         self.x_display = plan.x_display;
         run_quietly(
@@ -287,8 +366,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mako_uses_the_users_config_making_it_from_safyres_when_missing() {
+        let u = Path::new("/h/.config/mako/config");
+        assert_eq!(
+            mako_config(Some(u), true, true),
+            (Some(u.display().to_string()), false)
+        );
+        assert_eq!(
+            mako_config(Some(u), false, true),
+            (Some(u.display().to_string()), true)
+        );
+        assert_eq!(
+            mako_config(Some(u), true, false),
+            (Some(u.display().to_string()), false)
+        );
+        assert_eq!(mako_config(Some(u), false, false), (None, false));
+        assert_eq!(
+            mako_config(None, false, true),
+            (Some(MAKO_CONFIG.to_string()), false)
+        );
+    }
+
+    #[test]
+    fn locale_conf_gives_only_language_and_format_variables() {
+        let t = "# made by Safyre Settings\nLANG=en_US.UTF-8\nLC_TIME=\"en_GB.UTF-8\"\nPATH=/evil\nLC_paper=x\nLC_PAPER=\n";
+        assert_eq!(
+            locale_vars(t),
+            vec![
+                ("LANG".to_string(), "en_US.UTF-8".to_string()),
+                ("LC_TIME".to_string(), "en_GB.UTF-8".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_session_starts_x11_notifications_and_idle_locking() {
-        let p = plan("wayland-1", Some(2), true, false);
+        let p = plan("wayland-1", Some(2), Some(MAKO_CONFIG), false);
         assert_eq!(p.helpers[0], vec!["xwayland-satellite", ":2"]);
         assert_eq!(p.helpers[1], vec!["mako", "-c", MAKO_CONFIG]);
         assert_eq!(p.helpers[2][0], "systemd-inhibit");
@@ -304,7 +417,7 @@ mod tests {
 
     #[test]
     fn portals_from_an_earlier_session_are_restarted_after_the_export() {
-        let p = plan("wayland-1", None, false, false);
+        let p = plan("wayland-1", None, None, false);
         assert_eq!(
             p.after_export.last().unwrap(),
             &vec![
@@ -322,7 +435,7 @@ mod tests {
     fn the_graphical_session_starts_after_the_export_and_stops_on_exit() {
         // Fedora's portals have Requisite=graphical-session.target: without
         // it, Firefox falls back to GTK's own file dialog.
-        let p = plan("wayland-1", None, false, false);
+        let p = plan("wayland-1", None, None, false);
         let start = &p.after_export[1];
         assert_eq!(start[..3], ["systemd-run", "--user", "--collect"]);
         assert!(start.contains(&format!("--unit={SESSION_UNIT}")));
@@ -341,7 +454,7 @@ mod tests {
 
     #[test]
     fn without_a_free_x_display_there_is_no_x11_and_no_display() {
-        let p = plan("wayland-1", None, false, false);
+        let p = plan("wayland-1", None, None, false);
         assert!(p.helpers.iter().all(|h| h[0] != "xwayland-satellite"));
         assert!(p.export.iter().all(|e| !e.starts_with("DISPLAY=")));
         assert_eq!(
@@ -353,10 +466,10 @@ mod tests {
 
     #[test]
     fn the_polkit_agent_starts_when_installed() {
-        let p = plan("wayland-1", None, true, true);
+        let p = plan("wayland-1", None, Some(MAKO_CONFIG), true);
         assert_eq!(p.helpers[1], vec![POLKIT_AGENT]);
         assert_eq!(p.helpers[2][0], "systemd-inhibit");
-        let p = plan("wayland-1", None, true, false);
+        let p = plan("wayland-1", None, Some(MAKO_CONFIG), false);
         assert!(p.helpers.iter().all(|h| h[0] != POLKIT_AGENT));
     }
 
@@ -384,7 +497,7 @@ mod tests {
 
     #[test]
     fn login_apps_start_with_the_session() {
-        let p = plan("wayland-1", None, false, false);
+        let p = plan("wayland-1", None, None, false);
         assert!(
             p.after_export[1]
                 .contains(&"--property=Wants=xdg-desktop-autostart.target".to_string())

@@ -169,6 +169,9 @@ pub struct MeniscusState {
     /// The session's X display (xwayland-satellite), its helpers, and what
     /// it set up, when meniscus is the login session.
     pub x_display: Option<u32>,
+    /// Language and format variables from the user's locale.conf, given to
+    /// every app meniscus starts (session only).
+    pub locale: Vec<(String, String)>,
     pub(crate) helpers: Vec<std::process::Child>,
     pub session: Option<session::SessionPlan>,
     /// Switch to text console N (Ctrl+Alt+F1…F12), on the hardware.
@@ -357,6 +360,7 @@ impl MeniscusState {
                 smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh),
             copies: Vec::new(),
             x_display: None,
+            locale: Vec::new(),
             helpers: Vec::new(),
             session: None,
             vt_switch: None,

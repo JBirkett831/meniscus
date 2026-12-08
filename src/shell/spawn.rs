@@ -64,6 +64,7 @@ impl MeniscusState {
             cmd.env_remove(name);
         }
         cmd.envs(env.set.iter().map(|(k, v)| (*k, v)));
+        cmd.envs(self.locale.iter().map(|(k, v)| (k, v)));
         // Own process group: Ctrl+C in the terminal that started meniscus
         // doesn't kill every app, and apps outlive a crash cleanly.
         cmd.process_group(0);
