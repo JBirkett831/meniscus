@@ -236,6 +236,8 @@ impl XdgShellHandler for MeniscusState {
         self.unmapped
             .retain(|w| w.wl_surface().as_deref() != Some(wl));
         if let Some(id) = self.window_id_for_surface(wl) {
+            // Dialogs aren't reopened, only an app's own windows.
+            self.closed_for_reopen(id, surface.parent().is_none());
             self.remove_window(id);
         }
         self.needs_redraw = true;

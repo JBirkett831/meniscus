@@ -98,7 +98,7 @@ fn collect(
 
 /// Whether a program can be run: an absolute path that exists, or a name
 /// found on `$PATH`.
-fn program_exists(program: &str) -> bool {
+pub(crate) fn program_exists(program: &str) -> bool {
     let program = Path::new(program);
     if program.is_absolute() {
         return program.is_file();

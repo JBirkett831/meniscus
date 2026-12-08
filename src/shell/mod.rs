@@ -11,6 +11,7 @@ pub mod lock;
 pub mod memory;
 pub mod motion;
 pub mod render;
+mod reopen;
 pub mod screencopy;
 pub mod session;
 mod signal;
@@ -169,6 +170,9 @@ pub struct MeniscusState {
     /// Where to look for installed apps.
     pub app_dirs: Vec<std::path::PathBuf>,
     pub(crate) text: text::Text,
+    /// How to start each open window's app again, and the closed ones
+    /// (newest last) for Mod+Shift+T.
+    pub(crate) reopen: reopen::Reopen,
     /// Commands meniscus was asked to start, newest last (at most 64).
     pub spawned: Vec<Vec<String>>,
     /// Where each app's drop was (kept between sessions).
@@ -331,6 +335,7 @@ impl MeniscusState {
             ),
             app_dirs: launcher::application_dirs(),
             text: text::Text::load(),
+            reopen: reopen::Reopen::default(),
             spawned: Vec::new(),
             memory: memory::MemoryState::default(),
             motions: HashMap::new(),
@@ -933,6 +938,7 @@ impl MeniscusState {
         self.desk
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
+        self.note_for_reopen(id, app_id.clone());
         self.recall_drop(id, app_id);
         // Its page size keeps this shape from now on, whatever the app
         // answers (see `layout_size`).

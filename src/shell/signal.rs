@@ -191,7 +191,7 @@ pub(crate) fn opener_by_ancestry(
 impl MeniscusState {
     /// The process id of the app that owns window `id` (from the kernel, so
     /// it can't be faked by the app).
-    fn window_pid(&self, id: WindowId) -> Option<u32> {
+    pub(crate) fn window_pid(&self, id: WindowId) -> Option<u32> {
         let surface = self.window(id)?.wl_surface()?.into_owned();
         let client = surface.client()?;
         client

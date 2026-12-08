@@ -40,6 +40,8 @@ pub enum Action {
     ToggleRing,
     /// Focus the nearest drop that way.
     Focus(Direction),
+    /// Start the most recently closed app again.
+    ReopenClosed,
     Quit,
 }
 
@@ -49,6 +51,7 @@ pub mod keysym {
     pub const E: u32 = 0x0065;
     pub const F: u32 = 0x0066;
     pub const M: u32 = 0x006d;
+    pub const T: u32 = 0x0074;
     pub const C: u32 = 0x0063;
     pub const V: u32 = 0x0076;
     pub const SPACE: u32 = 0x0020;
@@ -164,6 +167,7 @@ impl Bindings {
             (false, keysym::UP) => Some(Action::Focus(Direction::Up)),
             (false, keysym::DOWN) => Some(Action::Focus(Direction::Down)),
             (true, keysym::E) => Some(Action::Quit),
+            (true, keysym::T) => Some(Action::ReopenClosed),
             _ => None,
         }
     }
@@ -243,6 +247,8 @@ mod tests {
     #[test]
     fn super_bindings_need_super_not_alt() {
         let b = Bindings::new(Modifier::Super);
+        assert_eq!(b.action(SUPER_SHIFT, 0x54), Some(Action::ReopenClosed));
+        assert_eq!(b.action(SUPER, keysym::T), None, "reopen needs Shift");
         assert_eq!(b.action(SUPER, keysym::RETURN), Some(Action::SpawnTerminal));
         assert_eq!(b.action(SUPER_SHIFT, keysym::E), Some(Action::Quit));
         assert_eq!(b.action(ALT, keysym::RETURN), None);

@@ -400,3 +400,84 @@ Exec=firefox --new-window %u
         );
     }
 }
+
+/// How to start a closed window's app again (Mod+Shift+T): the installed app
+/// whose desktop id matches its `app_id` (`firefox` matches
+/// `org.mozilla.firefox.desktop` too), else the command its process was
+/// started with, if that program can still be run here (`exists`; a
+/// sandboxed app's own path can't).
+pub fn reopen_argv(
+    app_id: Option<&str>,
+    cmdline: &[String],
+    apps: &[DesktopEntry],
+    exists: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    if let Some(app_id) = app_id.filter(|a| !a.is_empty()) {
+        let stem = |e: &DesktopEntry| e.id.trim_end_matches(".desktop").to_lowercase();
+        let want = app_id.to_lowercase();
+        let found = apps.iter().find(|e| stem(e) == want).or_else(|| {
+            apps.iter()
+                .find(|e| stem(e).rsplit('.').next() == Some(want.as_str()))
+        });
+        if let Some(entry) = found {
+            return Some(entry.argv.clone());
+        }
+    }
+    let program = cmdline.first()?;
+    exists(program).then(|| cmdline.to_vec())
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+
+    fn entry(id: &str, exec: &str) -> DesktopEntry {
+        DesktopEntry {
+            id: id.into(),
+            name: id.into(),
+            argv: vec![exec.into()],
+            try_exec: None,
+        }
+    }
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn installed_app_wins_over_the_process_command() {
+        let apps = [
+            entry("org.gnome.Nautilus.desktop", "nautilus"),
+            entry("org.mozilla.firefox.desktop", "firefox"),
+        ];
+        let cmd = s(&["/usr/lib64/firefox/firefox", "-contentproc"]);
+        assert_eq!(
+            reopen_argv(Some("org.mozilla.firefox"), &cmd, &apps, |_| true),
+            Some(s(&["firefox"]))
+        );
+        assert_eq!(
+            reopen_argv(Some("firefox"), &cmd, &apps, |_| true),
+            Some(s(&["firefox"])),
+            "short app id matches the last part"
+        );
+        assert_eq!(
+            reopen_argv(Some("ORG.GNOME.NAUTILUS"), &[], &apps, |_| true),
+            Some(s(&["nautilus"]))
+        );
+    }
+
+    #[test]
+    fn falls_back_to_the_command_if_it_can_run() {
+        let cmd = s(&["kitty", "--class", "x"]);
+        assert_eq!(
+            reopen_argv(Some("x"), &cmd, &[], |_| true),
+            Some(cmd.clone())
+        );
+        assert_eq!(
+            reopen_argv(None, &cmd, &[], |_| false),
+            None,
+            "sandboxed path"
+        );
+        assert_eq!(reopen_argv(None, &[], &[], |_| true), None);
+    }
+}

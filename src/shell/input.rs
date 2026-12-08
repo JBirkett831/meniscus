@@ -351,6 +351,7 @@ impl MeniscusState {
                     self.refresh_pointer_focus(time);
                 }
             }
+            Action::ReopenClosed => self.reopen_closed(),
             Action::Quit => self.quit(),
         }
     }
