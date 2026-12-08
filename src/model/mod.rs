@@ -8,6 +8,7 @@ pub mod desktop;
 pub mod drop;
 pub mod memory;
 pub mod motion;
+pub mod motion_feed;
 pub mod ring;
 pub mod shape;
 pub mod signal;
