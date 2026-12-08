@@ -176,7 +176,7 @@ impl MeniscusState {
         }
         if new.look != old.look {
             self.cursors.set_size(new.look.cursor_size);
-            self.wallpaper.set(new.look.wallpaper.as_deref());
+            self.set_wallpaper(new.look.wallpaper.as_deref());
             // The frosted glass shows the page: draw it again.
             self.backdrops.clear();
             self.needs_redraw = true;

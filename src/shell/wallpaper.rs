@@ -62,26 +62,36 @@ fn load(path: &str) -> Result<Image, Box<dyn std::error::Error>> {
 }
 
 impl Wallpaper {
-    /// Show the image at `path` from now on (`None`: no wallpaper). One
-    /// that can't be read is logged and leaves the plain page colour.
-    pub fn set(&mut self, path: Option<&str>) {
+    /// Show the image at `path` from now on (`None`: no wallpaper). True if
+    /// it has to be read: see `MeniscusState::set_wallpaper`.
+    fn choose(&mut self, path: Option<&str>) -> bool {
         if self.path.as_deref() == path {
-            return;
+            return false;
         }
         *self = Wallpaper {
             path: path.map(str::to_string),
             ..Wallpaper::default()
         };
-        let Some(path) = path else {
-            return;
-        };
-        match load(path) {
+        path.is_some()
+    }
+
+    /// The image at `path` was read. Ignored if another one was chosen since.
+    fn loaded(&mut self, path: &str, result: Result<Image, String>) -> bool {
+        if self.path.as_deref() != Some(path) {
+            return false;
+        }
+        match result {
             Ok((pixels, size)) => {
                 tracing::info!(path, w = size.0, h = size.1, "wallpaper");
                 self.pixels = Some(pixels);
                 self.size = size;
+                self.buffer = None;
+                true
             }
-            Err(err) => tracing::warn!(path, %err, "could not read the wallpaper"),
+            Err(err) => {
+                tracing::warn!(path, %err, "could not read the wallpaper");
+                false
+            }
         }
     }
 
@@ -121,5 +131,45 @@ impl Wallpaper {
             Some((page.w.round() as i32, page.h.round() as i32).into()),
             Kind::Unspecified,
         ))
+    }
+}
+
+impl super::MeniscusState {
+    /// Show the image at `path` as the page (`None`: the plain colour). It
+    /// is decoded on its own thread: a big image (or a path that never
+    /// answers, like a pipe) must not stop the screen and input meanwhile.
+    pub(crate) fn set_wallpaper(&mut self, path: Option<&str>) {
+        if !self.wallpaper.choose(path) {
+            return;
+        }
+        let Some(path) = path.map(str::to_string) else {
+            return;
+        };
+        let (tx, rx) = smithay::reexports::calloop::channel::channel();
+        let spawned = std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                let result = load(&path).map_err(|e| e.to_string());
+                let _ = tx.send((path, result));
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "could not read the wallpaper");
+            return;
+        }
+        // The source goes by itself once the thread is done (and its
+        // sender dropped).
+        let inserted = self.loop_handle.insert_source(rx, |event, _, state| {
+            use smithay::reexports::calloop::channel::Event;
+            if let Event::Msg((path, result)) = event
+                && state.wallpaper.loaded(&path, result)
+            {
+                // The frosted glass shows the page: draw it again.
+                state.backdrops.clear();
+                state.needs_redraw = true;
+            }
+        });
+        if let Err(err) = inserted {
+            tracing::warn!(%err, "could not wait for the wallpaper");
+        }
     }
 }
