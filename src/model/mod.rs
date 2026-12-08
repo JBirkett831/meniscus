@@ -69,6 +69,8 @@ struct Entry {
     /// Filling the whole page, edge to edge, with no water: the step after
     /// a puddle.
     full: bool,
+    /// A gadget: its drop is always round and it is never wired.
+    gadget: bool,
 }
 
 /// The page: one per monitor. Holds drops from bottom to top.
@@ -122,7 +124,10 @@ impl Page {
         self.size = size;
         for i in 0..self.stack.len() {
             if self.stack[i].full {
-                self.stack[i].drop = Drop::new(Point::new(size.w / 2.0, size.h / 2.0), size);
+                self.stack[i].drop = self.stack[i]
+                    .drop
+                    .at(Point::new(size.w / 2.0, size.h / 2.0))
+                    .sized(size);
             }
             self.stack[i].drop.centre = self.clamp(self.stack[i].drop);
         }
@@ -149,6 +154,7 @@ impl Page {
             drop,
             before_puddle: None,
             full: false,
+            gadget: false,
         });
         self.focused = Some(id);
     }
@@ -193,7 +199,7 @@ impl Page {
             };
             let half = sized.outline_half(page);
             let wanted = prefer(half);
-            let at = |c: Point| Drop::new(c, sized.content);
+            let at = |c: Point| sized.at(c);
             if let Some(d) = wanted.iter().map(|&c| at(c)).find(|d| free(d)) {
                 return d;
             }
@@ -216,13 +222,10 @@ impl Page {
             }
             scale *= 0.85;
         }
-        let mut d = Drop::new(
-            prefer(drop.outline_half(page))
-                .first()
-                .copied()
-                .unwrap_or(drop.centre),
-            drop.content,
-        );
+        let mut d = drop.at(prefer(drop.outline_half(page))
+            .first()
+            .copied()
+            .unwrap_or(drop.centre));
         d.centre = self.clamp(d);
         d
     }
@@ -242,7 +245,10 @@ impl Page {
         let low = Drop::droplet_content(drop.aspect()).w;
         let high = Drop::puddle_content(drop.aspect(), page).w.max(low);
         let w = drop.content.w.clamp(low, high);
-        let mut drop = Drop::new(drop.centre, Size::new(w, w / drop.aspect()));
+        let mut drop = drop.sized(Size::new(w, w / drop.aspect()));
+        if self.is_gadget(id) {
+            drop.round = true;
+        }
         drop.centre = self.clamp(drop);
         match self.index(id) {
             Some(i) => self.stack[i].drop = drop,
@@ -251,6 +257,7 @@ impl Page {
                 drop,
                 before_puddle: None,
                 full: false,
+                gadget: false,
             }),
             None => return,
         }
@@ -324,10 +331,31 @@ impl Page {
 
     /// Link two windows on the page (drops or beads). Unknown ids are ignored.
     pub fn link(&mut self, a: WindowId, b: WindowId, kind: WireKind) -> bool {
-        if !self.knows(a) || !self.knows(b) {
+        if !self.knows(a) || !self.knows(b) || self.is_gadget(a) || self.is_gadget(b) {
             return false;
         }
         self.signal.link(a, b, kind)
+    }
+
+    /// Mark a window a gadget: its drop becomes (and stays) round, and it is
+    /// never wired.
+    pub fn set_gadget(&mut self, id: WindowId) {
+        let e = self
+            .stack
+            .iter_mut()
+            .chain(self.away.iter_mut())
+            .find(|e| e.id == id);
+        if let Some(e) = e {
+            e.gadget = true;
+            e.drop.round = true;
+        }
+    }
+
+    pub fn is_gadget(&self, id: WindowId) -> bool {
+        self.stack
+            .iter()
+            .chain(self.away.iter())
+            .any(|e| e.id == id && e.gadget)
     }
 
     pub fn cut(&mut self, a: WindowId, b: WindowId) -> bool {
@@ -575,7 +603,10 @@ impl Page {
                 self.stack[i].full = false;
             }
             Some(_) => {
-                self.stack[i].drop = Drop::new(Point::new(page.w / 2.0, page.h / 2.0), page);
+                self.stack[i].drop = self.stack[i]
+                    .drop
+                    .at(Point::new(page.w / 2.0, page.h / 2.0))
+                    .sized(page);
                 self.stack[i].full = true;
             }
             None => {
@@ -656,7 +687,10 @@ impl Page {
         let e = &mut self.stack[i];
         if on && !e.full {
             e.before_puddle.get_or_insert(e.drop.content);
-            e.drop = Drop::new(Point::new(page.w / 2.0, page.h / 2.0), page);
+            e.drop = e
+                .drop
+                .at(Point::new(page.w / 2.0, page.h / 2.0))
+                .sized(page);
             e.full = true;
         } else if !on && e.full {
             if let Some(size) = e.before_puddle.take() {
@@ -1063,6 +1097,23 @@ mod tests {
         assert!(page.signal().wires().is_empty());
         assert!(page.beads().is_empty());
         assert!(!page.restore(WindowId(2)));
+    }
+
+    #[test]
+    fn a_gadget_stays_round_and_unwired_through_page_changes() {
+        let mut page = Page::new(Size::new(1920.0, 1080.0));
+        page.add(WindowId(1), Size::new(400.0, 400.0));
+        page.add(WindowId(2), Size::new(800.0, 600.0));
+        page.set_gadget(WindowId(1));
+        page.resize_by_notches(WindowId(1), 5.0);
+        page.toggle_puddle(WindowId(1));
+        page.move_by(WindowId(1), 30.0, 0.0);
+        let d = page.drop(WindowId(1)).unwrap();
+        page.place_free(WindowId(1), d);
+        assert!(page.drop(WindowId(1)).unwrap().round);
+        assert!(!page.drop(WindowId(2)).unwrap().round);
+        assert!(!page.link(WindowId(1), WindowId(2), WireKind::Opened));
+        assert!(!page.link(WindowId(2), WindowId(1), WireKind::Opened));
     }
 
     #[test]

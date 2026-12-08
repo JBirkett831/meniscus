@@ -84,6 +84,11 @@ pub fn is_clipboard_key(keysym: u32) -> bool {
     matches!(keysym, keysym::C | keysym::V)
 }
 
+/// Gadgets: apps whose drops are always round and never wired.
+pub fn is_gadget(app_id: &str) -> bool {
+    app_id == "safyre-battery"
+}
+
 /// Terminals copy and paste with Ctrl+Shift (their Ctrl+C stops the program).
 pub fn is_terminal(app_id: &str) -> bool {
     matches!(
@@ -185,6 +190,8 @@ mod tests {
         assert!(is_terminal("kitty"));
         assert!(is_terminal("safyre-terminal"));
         assert!(!is_terminal("firefox"));
+        assert!(is_gadget("safyre-battery"));
+        assert!(!is_gadget("kitty"));
         // Mod+C/V are not meniscus shortcuts: they go on to the app.
         let b = Bindings::new(Modifier::Super);
         assert_eq!(b.action(SUPER, keysym::C), None);

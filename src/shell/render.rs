@@ -366,7 +366,7 @@ impl MeniscusState {
         let (origin, size) = (monitor.origin, monitor.page.size());
         let first = name == self.output.name();
         let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
-        let on = |d: Drop| Drop::new(at(d.centre), d.content);
+        let on = |d: Drop| d.at(at(d.centre));
         let now = self.motion_now();
         // A drop filling this screen edge to edge hides everything under it.
         let cover = self

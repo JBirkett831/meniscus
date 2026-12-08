@@ -56,6 +56,8 @@ pub struct Drop {
     pub centre: Point,
     /// Size of the app's content rectangle. Its corners are clipped away.
     pub content: Size,
+    /// A gadget's drop: always a perfect circle, at every size.
+    pub round: bool,
 }
 
 /// Width of the water ring for a content rectangle of this size.
@@ -70,7 +72,21 @@ fn superellipse(dx: f64, dy: f64, half: Size, n: f64) -> f64 {
 
 impl Drop {
     pub fn new(centre: Point, content: Size) -> Self {
-        Self { centre, content }
+        Self {
+            centre,
+            content,
+            round: false,
+        }
+    }
+
+    /// This drop (round or not) somewhere else.
+    pub fn at(&self, centre: Point) -> Drop {
+        Drop { centre, ..*self }
+    }
+
+    /// This drop (round or not) with another content size.
+    pub fn sized(&self, content: Size) -> Drop {
+        Drop { content, ..*self }
     }
 
     /// Content size of the smallest drop with this aspect ratio.
@@ -119,6 +135,9 @@ impl Drop {
 
     /// The outline's exponent at this size.
     pub fn exponent(&self, page: Size) -> f64 {
+        if self.round {
+            return OVAL_EXPONENT;
+        }
         let t = self.scale_position(page);
         if t <= SPREAD_START {
             return OVAL_EXPONENT;
@@ -130,6 +149,9 @@ impl Drop {
 
     /// How round the drop is: 1 = a perfect circle, 0 = the app's own shape.
     pub fn roundness(&self, page: Size) -> f64 {
+        if self.round {
+            return 1.0;
+        }
         let u = (self.scale_position(page) / CIRCLE_END).clamp(0.0, 1.0);
         1.0 - u * u * (3.0 - 2.0 * u)
     }
@@ -209,10 +231,7 @@ impl Drop {
         let low = Self::droplet_content(aspect).w;
         let high = Self::puddle_content(aspect, page).w.max(low);
         let w = (self.content.w * factor).clamp(low, high);
-        Self {
-            centre: self.centre,
-            content: Size::new(w, w / aspect),
-        }
+        self.sized(Size::new(w, w / aspect))
     }
 }
 
@@ -222,6 +241,20 @@ mod tests {
 
     const PAGE: Size = Size::new(1920.0, 1080.0);
     const EPS: f64 = 1e-9;
+
+    #[test]
+    fn a_round_drop_is_a_circle_at_every_size() {
+        let page = Size::new(1920.0, 1080.0);
+        let mut d = Drop::new(Point::new(500.0, 500.0), Size::new(400.0, 400.0));
+        d.round = true;
+        for w in [40.0, 400.0, Drop::puddle_content(1.0, page).w] {
+            let d = d.sized(Size::new(w, w));
+            assert_eq!(d.exponent(page), OVAL_EXPONENT);
+            assert_eq!(d.roundness(page), 1.0);
+            let h = d.inner_half(page);
+            assert!((h.w - h.h).abs() < 1e-9);
+        }
+    }
 
     fn drop(w: f64, h: f64) -> Drop {
         Drop::new(Point::new(960.0, 540.0), Size::new(w, h))

@@ -145,28 +145,22 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 
 /// A drop's content scaled by `sx` and `sy` around its centre.
 fn squashed(drop: Drop, sx: f64, sy: f64) -> Drop {
-    Drop::new(
-        drop.centre,
-        Size::new(drop.content.w * sx, drop.content.h * sy),
-    )
+    drop.sized(Size::new(drop.content.w * sx, drop.content.h * sy))
 }
 
 /// The drop as a bead at `at`: a tiny circle.
-fn bead_drop(at: Point) -> Drop {
+fn bead_drop(drop: Drop, at: Point) -> Drop {
     let d = (BEAD_SIZE - 2.0 * MIN_RING).max(2.0);
-    Drop::new(at, Size::new(d, d))
+    drop.at(at).sized(Size::new(d, d))
 }
 
 /// Between a bead (t = 0) and the full drop (t = 1), centred on the drop.
 fn grow(drop: Drop, t: f64) -> Drop {
-    let bead = bead_drop(drop.centre).content;
-    Drop::new(
-        drop.centre,
-        Size::new(
-            lerp(bead.w, drop.content.w, t).max(0.5),
-            lerp(bead.h, drop.content.h, t).max(0.5),
-        ),
-    )
+    let bead = bead_drop(drop, drop.centre).content;
+    drop.sized(Size::new(
+        lerp(bead.w, drop.content.w, t).max(0.5),
+        lerp(bead.h, drop.content.h, t).max(0.5),
+    ))
 }
 
 impl Motion {
@@ -289,7 +283,7 @@ fn run_and_swell(drop: Drop, wire: Curve, run: f64, ms: f64) -> Look {
     let mut look = Look::at_rest(drop);
     look.app = ease_in_out(phase(ms, total - TRAVEL_FOCUS, TRAVEL_FOCUS));
     if ms < run {
-        look.drop = bead_drop(wire.at(ease_in_out(phase(ms, 0.0, run))));
+        look.drop = bead_drop(drop, wire.at(ease_in_out(phase(ms, 0.0, run))));
     } else if ms < run + TRAVEL_SWELL {
         look.drop = grow(drop, overshoot(phase(ms, run, TRAVEL_SWELL)));
     }
@@ -345,6 +339,27 @@ mod tests {
 
     fn drop() -> Drop {
         Drop::new(Point::new(900.0, 500.0), Size::new(600.0, 400.0))
+    }
+
+    #[test]
+    fn a_round_drop_stays_round_through_every_motion() {
+        let mut d = drop();
+        d.round = true;
+        let p = Point::new(100.0, 100.0);
+        let kinds = [
+            MotionKind::Fall,
+            MotionKind::Travel { from: p },
+            MotionKind::Launch { from: p },
+            MotionKind::Close,
+            MotionKind::PutAway { to: p },
+            MotionKind::Restore { from: p },
+        ];
+        for kind in kinds {
+            for now in [0, 150, 300, 600, 5000] {
+                let look = Motion::new(kind, 0).look(d, PAGE, now);
+                assert!(look.drop.round, "{kind:?} at {now}");
+            }
+        }
     }
 
     fn steps(total: f64) -> impl Iterator<Item = u64> {

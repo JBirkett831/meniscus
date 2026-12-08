@@ -126,6 +126,17 @@ impl Desk {
         self.index_at(p).map(|i| self.monitors[i].name.as_str())
     }
 
+    pub fn set_gadget(&mut self, id: WindowId) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.set_gadget(id);
+        }
+    }
+
+    pub fn is_gadget(&self, id: WindowId) -> bool {
+        self.index_of(id)
+            .is_some_and(|i| self.monitors[i].page.is_gadget(id))
+    }
+
     /// A window's drop in desk coordinates.
     pub fn drop(&self, id: WindowId) -> Option<super::Drop> {
         let m = &self.monitors[self.index_of(id)?];
