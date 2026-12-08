@@ -10,6 +10,8 @@ use meniscus::{
     model::{Point, WindowId, motion::MotionKind},
     shell::input::BTN_LEFT,
 };
+use wayland_client::Proxy;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 const A: WindowId = WindowId(1);
 const B: WindowId = WindowId(2);
@@ -18,6 +20,7 @@ const SETTINGS: &str = "safyre-settings";
 const KEY_LEFTALT: u32 = 56 + 8;
 const KEY_M: u32 = 50 + 8;
 const KEY_COMMA: u32 = 51 + 8;
+const KEY_F: u32 = 33 + 8;
 
 fn alt(meniscus: &Headless, key: u32) {
     meniscus.key(KEY_LEFTALT, true);
@@ -193,4 +196,67 @@ fn settings_closing_while_put_away_leaves_the_corner_bead_working() {
     click(&meniscus, corner(&snap));
     let snap = eventually(&meniscus, |s| spawned_settings(s) == 1);
     assert_eq!(spawned_settings(&snap), 1);
+}
+
+#[test]
+fn a_notification_over_the_corner_takes_the_click() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let snap = meniscus.snapshot();
+    let page = snap.page.size();
+    // A tall panel down the right edge, over the corner bead.
+    let note = client.layer_surface(200, page.h as u32, Layer::Overlay, 0);
+    let c = corner(&snap);
+    meniscus.pointer_motion(c.x, c.y);
+    client.roundtrip();
+    assert_eq!(client.state.pointer_focus, Some(note.id()));
+    click(&meniscus, c);
+    client.roundtrip();
+    assert_eq!(spawned_settings(&meniscus.snapshot()), 0);
+    assert!(
+        client
+            .state
+            .buttons
+            .iter()
+            .any(|(s, _, _)| s.as_ref() == Some(&note.id())),
+        "the panel got the click"
+    );
+}
+
+#[test]
+fn a_full_screen_app_gets_clicks_in_the_corner_while_settings_is_away() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _s = client.mapped_toplevel_with_app_id(SETTINGS);
+    eventually(&meniscus, |s| s.page.focused() == Some(A));
+    alt(&meniscus, KEY_M);
+    eventually(&meniscus, |s| s.page.is_away(A));
+    // The page's shape, so at full screen it reaches the corner.
+    let b = client.mapped_toplevel_with_app_id_sized("test.video", 1600, 900);
+    eventually(&meniscus, |s| s.page.focused() == Some(B));
+    // Drop → puddle → full screen.
+    alt(&meniscus, KEY_F);
+    alt(&meniscus, KEY_F);
+    let snap = eventually(&meniscus, |s| s.page.is_full(B));
+    assert!(snap.page.is_full(B));
+    // The app answers the full screen configure at that size.
+    let page = snap.page.size();
+    client.commit_buffer(&b.surface, page.w as i32, page.h as i32);
+    client.roundtrip();
+    client.state.buttons.clear();
+    click(&meniscus, corner(&snap));
+    client.roundtrip();
+    let snap = meniscus.snapshot();
+    assert!(snap.page.is_away(A), "Settings stayed put away");
+    assert_eq!(spawned_settings(&snap), 0);
+    assert!(
+        client
+            .state
+            .buttons
+            .iter()
+            .any(|(s, _, _)| s.as_ref() == Some(&b.surface.id())),
+        "the app got the click"
+    );
 }

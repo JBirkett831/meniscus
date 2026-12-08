@@ -679,8 +679,8 @@ impl MeniscusState {
         {
             return None;
         }
-        // Beads sit on top of everything.
-        if self.desk.bead_at(p).is_some() {
+        // Beads sit on top of everything (but a full screen drop hides them).
+        if !self.desk.covered_at(p) && self.desk.bead_at(p).is_some() {
             return None;
         }
         for id in self.desk.windows_bottom_to_top().into_iter().rev() {
@@ -701,12 +701,8 @@ impl MeniscusState {
                     surface: Some((surface, (surface_loc + loc).to_f64())),
                 });
             }
-            let Some(region) = self
-                .desk
-                .drop(id)
-                .zip(self.desk.size_of(id))
-                .map(|(d, page)| d.region(p, page))
-            else {
+            // (A full screen drop is all app, corners too.)
+            let Some(region) = self.desk.region_of(id, p) else {
                 continue;
             };
             match region {

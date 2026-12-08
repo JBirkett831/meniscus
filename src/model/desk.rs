@@ -175,6 +175,17 @@ impl Desk {
         })
     }
 
+    /// Whether a drop filling its screen edge to edge covers `p` (beads and
+    /// the corner bead under it are hidden and take no clicks).
+    pub fn covered_at(&self, p: Point) -> bool {
+        self.index_at(p).is_some_and(|i| {
+            let page = &self.monitors[i].page;
+            page.windows_bottom_to_top()
+                .iter()
+                .any(|&id| page.is_full(id))
+        })
+    }
+
     /// Whether `p` is on the Settings bead.
     pub fn corner_bead_at(&self, p: Point) -> bool {
         let c = self.corner_bead_point();
@@ -386,6 +397,12 @@ impl Desk {
             })
     }
 
+    /// Which part of drop `id` a desk point is on.
+    pub fn region_of(&self, id: WindowId, p: Point) -> Option<super::Region> {
+        let m = &self.monitors[self.index_of(id)?];
+        m.page.region_of(id, m.to_page(p))
+    }
+
     pub fn window_at(&self, p: Point) -> Option<WindowId> {
         self.region_at(p).map(|(id, _)| id)
     }
@@ -520,6 +537,7 @@ impl Desk {
         }
         self.monitors[to].page.place_free(id, drop);
         self.active = to;
+        self.remark_settings(id);
     }
 
     fn index_of(&self, id: WindowId) -> Option<usize> {
@@ -706,6 +724,17 @@ mod tests {
         assert!(d.is_settings(WindowId(1)));
         d.put_away(WindowId(1));
         assert_eq!(d.bead_position(WindowId(1)), Some(d.corner_bead_point()));
+    }
+
+    #[test]
+    fn the_settings_drop_stays_settings_when_memory_puts_it_on_another_page() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(100.0, 100.0));
+        d.set_settings(WindowId(1));
+        let drop = d.drop(WindowId(1)).unwrap();
+        d.place_free(WindowId(1), drop, Some("DP-1"));
+        assert_eq!(d.monitor_of(WindowId(1)), Some("DP-1"));
+        assert!(d.page("DP-1").unwrap().is_settings(WindowId(1)));
     }
 
     #[test]

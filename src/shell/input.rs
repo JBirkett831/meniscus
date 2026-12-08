@@ -690,11 +690,16 @@ impl MeniscusState {
                 self.open_ring();
                 return;
             }
-            // The Settings bead in the bottom-right corner (not under an app).
+            // The Settings bead in the bottom-right corner (not under an app
+            // or a notification or panel).
             if self.desk.corner_bead_at(p)
+                && !self.desk.covered_at(p)
                 && self
                     .hit(self.input.pointer)
                     .is_none_or(|h| h.surface.is_none())
+                && self
+                    .layer_surface_under(self.input.pointer, &super::layers::ABOVE)
+                    .is_none()
             {
                 if button == BTN_LEFT {
                     self.open_settings();
@@ -702,7 +707,7 @@ impl MeniscusState {
                 self.input.focus_only.insert(button);
                 return;
             }
-            if let Some(bead) = self.desk.bead_at(p) {
+            if let Some(bead) = self.desk.bead_at(p).filter(|_| !self.desk.covered_at(p)) {
                 if button == BTN_LEFT {
                     self.restore(bead);
                 }
