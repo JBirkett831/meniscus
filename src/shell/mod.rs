@@ -59,7 +59,7 @@ use smithay::{
 
 use crate::model::{
     Page, Point, Region, Size, WindowId,
-    bindings::{Bindings, is_gadget},
+    bindings::{Bindings, is_gadget, is_hidden_helper},
     desk::Desk,
     view,
 };
@@ -987,6 +987,11 @@ impl MeniscusState {
                     .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
             })
         });
+        // An invisible helper (Plasma hides it): no drop, never drawn.
+        if app_id.as_deref().is_some_and(is_hidden_helper) {
+            tracing::info!(?app_id, "invisible helper window: not shown");
+            return;
+        }
         // One gadget of a kind: the newcomer is asked to close and gets no
         // drop; the one already here comes forward.
         if let Some(app) = app_id.as_deref().filter(|a| is_gadget(a))

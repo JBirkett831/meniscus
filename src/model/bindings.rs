@@ -89,6 +89,12 @@ pub fn is_gadget(app_id: &str) -> bool {
     app_id == "safyre-battery"
 }
 
+/// Helpers that open a window only to be invisible (Plasma hides them):
+/// they get no drop.
+pub fn is_hidden_helper(app_id: &str) -> bool {
+    app_id == "xwaylandvideobridge"
+}
+
 /// Terminals copy and paste with Ctrl+Shift (their Ctrl+C stops the program).
 pub fn is_terminal(app_id: &str) -> bool {
     matches!(
@@ -334,6 +340,8 @@ mod tests {
         assert!(is_terminal("kitty"));
         assert!(is_terminal("safyre-terminal"));
         assert!(!is_terminal("firefox"));
+        assert!(is_hidden_helper("xwaylandvideobridge"));
+        assert!(!is_hidden_helper("firefox"));
         assert!(is_gadget("safyre-battery"));
         assert!(!is_gadget("kitty"));
         // Mod+C/V are not meniscus shortcuts: they go on to the app.
