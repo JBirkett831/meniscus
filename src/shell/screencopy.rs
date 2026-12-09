@@ -193,7 +193,7 @@ impl MeniscusState {
             if !pixels.contains_key(&copy.output) {
                 let drawn = renderer
                     .as_deref_mut()
-                    .and_then(|r| self.render_for_copy(r, &copy.output, Show::All));
+                    .and_then(|r| self.render_for_copy(r, &copy.output, Show::Copy));
                 pixels.insert(copy.output.clone(), drawn);
             }
             let ok = pixels[&copy.output]

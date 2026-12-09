@@ -569,3 +569,56 @@ fn mod_shift_3_takes_a_screenshot() {
     assert_eq!((w as i32, h as i32), SIZE);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const KEY_SPACE: u32 = 57 + 8;
+
+/// Mod+Shift+3 with the ring open takes the shot, like Print does; the
+/// `#` is not typed into the ring.
+#[test]
+fn mod_shift_3_with_the_ring_open_takes_the_shot() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("ring-open");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.key(KEY_LEFTALT, true);
+    tap(&meniscus, KEY_SPACE);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(&meniscus, |s| s.ring.is_some());
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.key(KEY_LEFTSHIFT, true);
+    tap(&meniscus, KEY_3);
+    meniscus.key(KEY_LEFTSHIFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    let snap = meniscus.snapshot();
+    let (ring, _) = snap.ring.expect("the ring is still open");
+    assert_eq!(ring.filter, "", "nothing typed into the ring");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy taken by another tool while the flash is live has no flash in it.
+#[test]
+fn a_screen_copy_during_the_flash_has_no_flash() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("copy-flash");
+    meniscus.set_shots_dir(dir.clone());
+    let mut client = Client::connect(&meniscus);
+    meniscus.set_clock(10_000);
+    tap(&meniscus, KEY_SYSRQ);
+    eventually(&meniscus, |s| s.clipboard_png.is_some());
+    meniscus.set_clock(10_050);
+    assert!(meniscus.snapshot().animating, "the flash is showing");
+    let (w, h, pixels) = client.copy_screen(&meniscus, None).expect("copy failed");
+    let i = ((h / 2 * w + w / 2) * 4) as usize;
+    assert_eq!(
+        &pixels[i..i + 4],
+        &[0xfa, 0xfb, 0xfb, 0xff],
+        "no flash in it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -52,6 +52,9 @@ fn physical(
 pub enum Show {
     /// Everything, as on the screen.
     All,
+    /// For another tool's screen copy: as on the screen, but never the
+    /// screenshot flash.
+    Copy,
     /// For a screenshot: everything but the pointer.
     Shot,
     /// For a screenshot of one drop: the page under it and that drop,
@@ -402,7 +405,7 @@ impl MeniscusState {
     ) -> Vec<MeniscusElement> {
         let only = match show {
             Show::Drop(id) => Some(id),
-            Show::All | Show::Shot => None,
+            Show::All | Show::Copy | Show::Shot => None,
         };
         let shaders = match DropShaders::get(renderer) {
             Ok(shaders) => Some(shaders),
@@ -444,7 +447,7 @@ impl MeniscusState {
             _ => None,
         };
         // The pointer (when meniscus draws it) is above everything, locked or not.
-        let mut elements = if show == Show::All {
+        let mut elements = if matches!(show, Show::All | Show::Copy) {
             self.cursor_elements(renderer, scale, origin)
         } else {
             Vec::new()

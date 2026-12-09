@@ -113,6 +113,25 @@ impl MeniscusState {
         renderer: &mut GlesRenderer,
         target: &ShotTarget,
     ) -> Option<(u32, u32, Vec<u8>, Option<Crop>, Option<Mask>)> {
+        let drawn = self.draw_shot_of(renderer, target);
+        // A drop that can't be cropped (or is gone by now): the whole screen.
+        match (drawn, target) {
+            (None, ShotTarget::Drop { monitor, .. }) => self.draw_shot_of(
+                renderer,
+                &ShotTarget::Screen {
+                    monitor: monitor.clone(),
+                },
+            ),
+            (drawn, _) => drawn,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn draw_shot_of(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &ShotTarget,
+    ) -> Option<(u32, u32, Vec<u8>, Option<Crop>, Option<Mask>)> {
         let (monitor, show) = match target {
             ShotTarget::Screen { monitor } => (monitor, Show::Shot),
             ShotTarget::Drop { monitor, id } => (monitor, Show::Drop(*id)),

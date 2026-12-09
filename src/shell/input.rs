@@ -236,7 +236,9 @@ impl MeniscusState {
                 if me.launcher.is_some() {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(match action {
-                        Some(a @ (Action::ToggleRing | Action::Quit)) => KeyOutcome::Action(a),
+                        Some(a @ (Action::ToggleRing | Action::Quit | Action::Screenshot(_))) => {
+                            KeyOutcome::Action(a)
+                        }
                         Some(a) if for_wheel(a) => KeyOutcome::Wheel(a),
                         _ => KeyOutcome::Ring(sym.raw(), sym.key_char()),
                     }));
