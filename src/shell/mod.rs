@@ -11,6 +11,7 @@ pub mod lock;
 pub mod memory;
 pub mod motion;
 pub(crate) mod motion_socket;
+pub mod polkit_agent;
 pub mod render;
 mod reopen;
 pub mod screencopy;
@@ -175,6 +176,8 @@ pub struct MeniscusState {
     /// every app meniscus starts (session only).
     pub locale: Vec<(String, String)>,
     pub(crate) helpers: Vec<std::process::Child>,
+    /// The polkit agent the session keeps running (see `polkit_agent`).
+    pub(crate) polkit_agent: Option<polkit_agent::RunningAgent>,
     pub session: Option<session::SessionPlan>,
     /// Switch to text console N (Ctrl+Alt+F1…F12), on the hardware.
     pub vt_switch: Option<Box<dyn FnMut(i32)>>,
@@ -368,6 +371,7 @@ impl MeniscusState {
             x_display: None,
             locale: Vec::new(),
             helpers: Vec::new(),
+            polkit_agent: None,
             session: None,
             vt_switch: None,
             cursor_shape_state: smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(

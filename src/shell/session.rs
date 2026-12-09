@@ -30,6 +30,9 @@ pub struct SessionPlan {
     pub after_export: Vec<Vec<String>>,
     /// Commands run when the session stops.
     pub on_stop: Vec<Vec<String>>,
+    /// The installed polkit agents, best first: the first is started and
+    /// kept running, the next takes over if it keeps failing.
+    pub polkit_agents: Vec<String>,
 }
 
 /// Portal services that may still be running from an earlier session (niri,
@@ -57,7 +60,8 @@ pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
 
 /// The polkit authentication agents (they ask for the password when an app
 /// needs to do something as root), best first: the first one installed is
-/// started. Safyre's own, then KDE's as a fallback.
+/// started, and the next installed one if it keeps failing (see
+/// `polkit_agent`). Safyre's own, then KDE's as a fallback.
 pub const POLKIT_AGENTS: &[&str] = &[
     "/usr/libexec/safyre-polkit-agent",
     "/usr/libexec/kf6/polkit-kde-authentication-agent-1",
@@ -65,13 +69,12 @@ pub const POLKIT_AGENTS: &[&str] = &[
 
 /// What to start for a session on Wayland socket `socket`, with X display
 /// `x_display` free for X11 apps, the mako config to use (see
-/// [`mako_config`]), and the polkit agent to start, if any is installed
-/// (see [`POLKIT_AGENTS`]).
+/// [`mako_config`]), and the installed polkit agents (see [`POLKIT_AGENTS`]).
 pub fn plan(
     socket: &str,
     x_display: Option<u32>,
     mako_config: Option<&str>,
-    polkit_agent: Option<&str>,
+    polkit_agents: &[&str],
 ) -> SessionPlan {
     let mut helpers = Vec::new();
     let mut export = vec![
@@ -90,9 +93,6 @@ pub fn plan(
         mako.extend(["-c".to_string(), config.to_string()]);
     }
     helpers.push(mako);
-    if let Some(agent) = polkit_agent {
-        helpers.push(vec![agent.to_string()]);
-    }
     // Hold logind's power-key lock while the session runs; meniscus answers
     // the key itself (sleep). Without it logind powers the Mac off on a
     // touch of the Touch ID key.
@@ -148,6 +148,7 @@ pub fn plan(
         // A unit left by a meniscus that crashed is stopped first.
         after_export: vec![stop_unit.clone(), start_unit, restart],
         on_stop: vec![stop_unit],
+        polkit_agents: polkit_agents.iter().map(|s| s.to_string()).collect(),
     }
 }
 
@@ -269,10 +270,11 @@ impl MeniscusState {
             &socket.to_string_lossy(),
             x,
             mako.as_deref(),
-            POLKIT_AGENTS
+            &POLKIT_AGENTS
                 .iter()
                 .copied()
-                .find(|a| Path::new(a).is_file()),
+                .filter(|a| Path::new(a).is_file())
+                .collect::<Vec<_>>(),
         );
         // Language and formats for D-Bus/systemd-started apps, and (below)
         // for apps meniscus starts.
@@ -294,6 +296,7 @@ impl MeniscusState {
                 self.helpers.push(child);
             }
         }
+        self.start_polkit_agent(plan.polkit_agents.clone());
         self.session = Some(plan);
         self.restart_idle();
     }
@@ -317,6 +320,7 @@ impl MeniscusState {
             return;
         };
         tracing::info!("stopping the session");
+        self.stop_polkit_agent();
         let idle = self.idle_helper.take();
         for mut child in self.helpers.drain(..).chain(idle) {
             let _ = child.kill();
@@ -333,7 +337,7 @@ impl MeniscusState {
     }
 
     /// Start a helper (with the apps' environment) and keep hold of it.
-    fn spawn_helper(&mut self, argv: &[String]) -> Option<Child> {
+    pub(crate) fn spawn_helper(&mut self, argv: &[String]) -> Option<Child> {
         let (program, args) = argv.split_first()?;
         if self.spawned.len() >= 64 {
             self.spawned.remove(0);
@@ -408,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_session_starts_x11_notifications_and_idle_locking() {
-        let p = plan("wayland-1", Some(2), Some(MAKO_CONFIG), None);
+        let p = plan("wayland-1", Some(2), Some(MAKO_CONFIG), &[]);
         assert_eq!(p.helpers[0], vec!["xwayland-satellite", ":2"]);
         assert_eq!(p.helpers[1], vec!["mako", "-c", MAKO_CONFIG]);
         assert_eq!(p.helpers[2][0], "systemd-inhibit");
@@ -424,7 +428,7 @@ mod tests {
 
     #[test]
     fn portals_from_an_earlier_session_are_restarted_after_the_export() {
-        let p = plan("wayland-1", None, None, None);
+        let p = plan("wayland-1", None, None, &[]);
         assert_eq!(
             p.after_export.last().unwrap(),
             &vec![
@@ -442,7 +446,7 @@ mod tests {
     fn the_graphical_session_starts_after_the_export_and_stops_on_exit() {
         // Fedora's portals have Requisite=graphical-session.target: without
         // it, Firefox falls back to GTK's own file dialog.
-        let p = plan("wayland-1", None, None, None);
+        let p = plan("wayland-1", None, None, &[]);
         let start = &p.after_export[1];
         assert_eq!(start[..3], ["systemd-run", "--user", "--collect"]);
         assert!(start.contains(&format!("--unit={SESSION_UNIT}")));
@@ -461,7 +465,7 @@ mod tests {
 
     #[test]
     fn without_a_free_x_display_there_is_no_x11_and_no_display() {
-        let p = plan("wayland-1", None, None, None);
+        let p = plan("wayland-1", None, None, &[]);
         assert!(p.helpers.iter().all(|h| h[0] != "xwayland-satellite"));
         assert!(p.export.iter().all(|e| !e.starts_with("DISPLAY=")));
         assert_eq!(
@@ -472,18 +476,18 @@ mod tests {
     }
 
     #[test]
-    fn the_safyre_agent_starts_and_kde_s_only_without_it() {
-        let p = plan("wayland-1", None, Some(MAKO_CONFIG), Some(POLKIT_AGENTS[0]));
-        assert_eq!(p.helpers[1], vec![POLKIT_AGENTS[0]]);
-        assert_eq!(p.helpers[2][0], "systemd-inhibit");
-        let p = plan("wayland-1", None, Some(MAKO_CONFIG), Some(POLKIT_AGENTS[1]));
-        assert_eq!(p.helpers[1], vec![POLKIT_AGENTS[1]]);
-        let p = plan("wayland-1", None, Some(MAKO_CONFIG), None);
+    fn the_safyre_agent_comes_first_and_kde_s_is_the_fallback() {
+        assert!(POLKIT_AGENTS[0].ends_with("safyre-polkit-agent"));
+        let p = plan("wayland-1", None, Some(MAKO_CONFIG), POLKIT_AGENTS);
+        assert_eq!(p.polkit_agents, POLKIT_AGENTS);
+        // Watched on their own, not started as plain helpers.
         assert!(
             p.helpers
                 .iter()
                 .all(|h| !POLKIT_AGENTS.contains(&h[0].as_str()))
         );
+        let p = plan("wayland-1", None, Some(MAKO_CONFIG), &[]);
+        assert!(p.polkit_agents.is_empty());
     }
 
     #[test]
@@ -510,7 +514,7 @@ mod tests {
 
     #[test]
     fn login_apps_start_with_the_session() {
-        let p = plan("wayland-1", None, None, None);
+        let p = plan("wayland-1", None, None, &[]);
         assert!(
             p.after_export[1]
                 .contains(&"--property=Wants=xdg-desktop-autostart.target".to_string())
