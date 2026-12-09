@@ -98,6 +98,8 @@ pub struct GreeterMode {
     ready_sent: bool,
     hardware: bool,
     /// `systemd-inhibit` holding logind's power-key lock (hardware only).
+    /// Its `cat` reads the pipe kept open in `Child::stdin`: if meniscus dies
+    /// in any way the pipe closes, `cat` ends and the lock goes with it.
     pub(crate) inhibit: Option<Child>,
     result: Option<Result<(), String>>,
 }
@@ -212,18 +214,23 @@ fn exit_result(code: i32) -> Result<(), String> {
     }
 }
 
+/// Holds the power-key lock for as long as `cat` reads meniscus's pipe.
+const INHIBIT_ARGV: [&str; 6] = [
+    "systemd-inhibit",
+    "--what=handle-power-key",
+    "--who=safyre-greeter",
+    "--why=the login screen puts the computer to sleep instead",
+    "--mode=block",
+    "cat",
+];
+
 fn start_inhibit() -> Option<Child> {
-    let spawned = Command::new("systemd-inhibit")
-        .args([
-            "--what=handle-power-key",
-            "--who=safyre-greeter",
-            "--why=the login screen puts the computer to sleep instead",
-            "--mode=block",
-            "sleep",
-            "infinity",
-        ])
-        .stdin(Stdio::null())
+    let [program, args @ ..] = INHIBIT_ARGV;
+    let spawned = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn();
     match spawned {
         Ok(child) => Some(child),
@@ -511,5 +518,23 @@ impl MeniscusState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_power_key_lock_lasts_only_while_meniscus_holds_the_pipe() {
+        assert_eq!(
+            super::INHIBIT_ARGV,
+            [
+                "systemd-inhibit",
+                "--what=handle-power-key",
+                "--who=safyre-greeter",
+                "--why=the login screen puts the computer to sleep instead",
+                "--mode=block",
+                "cat",
+            ]
+        );
     }
 }
