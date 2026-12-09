@@ -466,8 +466,13 @@ impl MeniscusState {
         // on the others. No ring, beads, drops or layers.
         if self.greeter.is_some() {
             let first = self.desk.monitors().first().is_some_and(|m| m.name == name);
-            if first && let Some(shaders) = &shaders {
-                return self.greeter_elements(renderer, shaders, size, scale);
+            if first {
+                match &shaders {
+                    Some(shaders) => return self.greeter_elements(renderer, shaders, size, scale),
+                    // No drop to log in with: stop, so the wrapper starts
+                    // ReGreet instead of leaving a screen with no way in.
+                    None => self.greeter_fail("drop shaders failed to compile"),
+                }
             }
             let mut elements = self.cursor_elements(renderer, scale, origin);
             if let Some(wallpaper) = self.wallpaper.element(renderer, size) {

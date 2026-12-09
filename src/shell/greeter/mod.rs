@@ -342,8 +342,22 @@ impl MeniscusState {
         self.greeter_maybe_ready();
     }
 
+    /// The login screen can't work: end greeter mode with `why` (the
+    /// wrapper then falls back to ReGreet). `ready` is never written after.
+    pub fn greeter_fail(&mut self, why: &str) {
+        let Some(g) = self.greeter.as_mut() else {
+            return;
+        };
+        if g.result.is_none() {
+            tracing::error!(why, "the login screen can't be shown");
+            g.result = Some(Err(why.to_string()));
+        }
+        self.quit();
+    }
+
     fn greeter_maybe_ready(&mut self) {
         if let Some(g) = self.greeter.as_mut()
+            && g.result.is_none()
             && g.frame_shown
             && g.keyboard_ready
             && !g.ready_sent

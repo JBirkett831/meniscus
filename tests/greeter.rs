@@ -384,3 +384,38 @@ fn power_beads_need_two_clicks_and_are_only_logged_here() {
     assert!(s.log().is_empty());
     assert_eq!(m.result(), None);
 }
+
+/// A login screen that can't be drawn (no drop shaders) ends greeter mode
+/// with an error and never says `ready`, so the wrapper starts ReGreet.
+#[test]
+fn a_login_screen_that_cannot_draw_never_says_ready() {
+    use meniscus::{
+        model::bindings::{Bindings, Modifier},
+        shell::MeniscusState,
+    };
+    use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
+    let s = Setup::new("cannot-draw", PASSWD_ONE, FakeOptions::default());
+    let mut event_loop = EventLoop::<MeniscusState>::try_new().unwrap();
+    let mut display = Display::<MeniscusState>::new().unwrap();
+    let mut state = MeniscusState::new(
+        &mut event_loop,
+        &mut display,
+        Bindings::new(Modifier::Alt),
+        SIZE,
+        false,
+    )
+    .unwrap();
+    state.start_greeter(s.options()).unwrap();
+    state.greeter_keyboard_ready();
+    // What the render branch does when the shaders are missing.
+    state.greeter_fail("drop shaders failed to compile");
+    // The backend still shows (cursor and wallpaper) a frame afterwards.
+    state.greeter_frame_shown();
+    assert_eq!(s.ready(), "");
+    assert!(!state.running);
+    state.stop_greeter();
+    assert_eq!(
+        state.greeter_result(),
+        Err("drop shaders failed to compile".to_string())
+    );
+}
