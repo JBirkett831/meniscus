@@ -235,12 +235,23 @@ impl MeniscusState {
         self.ghosts.retain(|g| !g.motion.finished(now));
         self.appearing
             .retain(|_, start| (now as f64) < *start as f64 + BEAD_TRAVEL);
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|f| crate::model::screenshot::flash_alpha(f.start, now).is_none())
+        {
+            self.flash = None;
+            self.needs_redraw = true;
+        }
         if self.is_animating() {
             self.needs_redraw = true;
         }
     }
 
     pub fn is_animating(&self) -> bool {
-        !self.motions.is_empty() || !self.ghosts.is_empty() || !self.appearing.is_empty()
+        !self.motions.is_empty()
+            || !self.ghosts.is_empty()
+            || !self.appearing.is_empty()
+            || self.flash.is_some()
     }
 }

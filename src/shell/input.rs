@@ -216,7 +216,7 @@ impl MeniscusState {
                 if let Some(shot) = keysym
                     .raw_syms()
                     .first()
-                    .and_then(|raw| crate::model::bindings::screenshot_key(mods, raw.raw()))
+                    .and_then(|sym| crate::model::bindings::screenshot_key(mods, sym.raw()))
                 {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Screenshot(shot)));
@@ -228,7 +228,7 @@ impl MeniscusState {
                 let action = bindings.action(mods, sym.raw()).or_else(|| {
                     keysym
                         .raw_latin_sym_or_raw_current_sym()
-                        .and_then(|raw| bindings.action(mods, raw.raw()))
+                        .and_then(|unshifted| bindings.action(mods, unshifted.raw()))
                         .filter(|a| matches!(a, Action::Screenshot(_)))
                 });
                 // While the ring is open every key is the ring's; only

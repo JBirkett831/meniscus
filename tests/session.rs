@@ -449,12 +449,73 @@ fn locked_print_takes_nothing() {
     meniscus.set_shots_dir(dir.clone());
     let mut locker = Client::connect(&meniscus);
     let _seat = locker.bind_seat();
-    let _ = locker.lock_session();
+    let (lock, _lock_surface) = locker.lock_session();
     assert!(meniscus.snapshot().locked);
     tap(&meniscus, KEY_SYSRQ);
     meniscus.snapshot();
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(pngs(&dir).is_empty(), "nothing saved while locked");
+    // Unlocked, Print works again (so the test above proves something).
+    lock.unlock_and_destroy();
+    locker.roundtrip();
+    eventually(&meniscus, |s| !s.locked);
+    tap(&meniscus, KEY_SYSRQ);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    assert_eq!(pngs(&dir).len(), 1, "Print saves once unlocked");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_shot_goes_to_the_clipboard_and_says_so() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("clipboard");
+    meniscus.set_shots_dir(dir.clone());
+    tap(&meniscus, KEY_SYSRQ);
+    let snap = eventually(&meniscus, |s| s.clipboard_png.is_some());
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let len = std::fs::metadata(&files[0]).unwrap().len() as usize;
+    assert_eq!(
+        snap.clipboard_png,
+        Some(len),
+        "the clipboard holds the picture"
+    );
+    let name = files[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        snap.spawned.iter().any(|argv| {
+            argv.first().is_some_and(|c| c == "notify-send")
+                && argv.iter().any(|a| a.contains("Screenshot saved"))
+                && argv.iter().any(|a| a.contains(&name))
+        }),
+        "a notice names the file: {:?}",
+        snap.spawned
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_flash_is_brief_and_not_in_the_picture() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("flash");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.set_clock(10_000);
+    tap(&meniscus, KEY_SYSRQ);
+    let snap = eventually(&meniscus, |s| s.clipboard_png.is_some());
+    assert!(snap.clipboard_png.is_some(), "the shot was taken");
+    assert!(snap.animating, "the flash is showing");
+    meniscus.set_clock(10_000 + 300);
+    assert!(!meniscus.snapshot().animating, "the flash is over");
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (w, h, px) = decode(&files[0]);
+    let i = (((h / 2) * w + w / 2) * 4) as usize;
+    assert_eq!(&px[i..i + 3], &[0xfb, 0xfb, 0xfa], "no white flash in it");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

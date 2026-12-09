@@ -16,7 +16,7 @@ use crate::model::{
     Drop, Size,
     screenshot::{
         Crop, Shot, ShotTarget, crop, drop_or_screen, failure_notice, file_stem, mask_to_drop,
-        screenshots_dir, unique_name,
+        notice, screenshots_dir, unique_name,
     },
 };
 
@@ -24,6 +24,13 @@ use crate::model::{
 #[derive(Debug)]
 pub struct PendingShot {
     pub target: ShotTarget,
+}
+
+/// The white flash over what was just taken, from `start` (motion ms).
+#[derive(Debug, Clone)]
+pub(crate) struct Flash {
+    pub target: ShotTarget,
+    pub start: u64,
 }
 
 /// What a saved screenshot comes back as: its file and its PNG bytes, or
@@ -165,6 +172,18 @@ impl MeniscusState {
         match result {
             Ok((path, png)) => {
                 tracing::info!(path = %path.display(), bytes = png.len(), ?target, "screenshot saved");
+                smithay::wayland::selection::data_device::set_data_device_selection(
+                    &self.dh,
+                    &self.seat,
+                    vec!["image/png".into()],
+                    Some(png),
+                );
+                self.spawn(&notice(&path));
+                self.flash = Some(Flash {
+                    target,
+                    start: self.motion_now(),
+                });
+                self.needs_redraw = true;
             }
             Err(reason) => self.shot_failed(&reason),
         }
@@ -239,7 +258,12 @@ fn write_new(dir: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         let path = dir.join(unique_name(stem, n));
         match std::fs::File::create_new(&path) {
             Ok(mut file) => {
-                file.write_all(bytes)?;
+                if let Err(err) = file.write_all(bytes) {
+                    // No half-written picture left behind.
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err);
+                }
                 return Ok(path);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,

@@ -53,6 +53,9 @@ pub struct Snapshot {
     pub appearing: Vec<(WindowId, u64)>,
     pub animating: bool,
     pub locked: bool,
+    /// The size (bytes) of the PNG meniscus itself put on the clipboard;
+    /// `None` when the clipboard is an app's or empty.
+    pub clipboard_png: Option<usize>,
     /// Where the pointer is on the page.
     pub pointer: (f64, f64),
     /// The settings in use.
@@ -318,6 +321,8 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 },
                 animating: state.is_animating(),
                 locked: state.is_locked(),
+                clipboard_png: smithay::wayland::selection::data_device::current_data_device_selection_userdata(&state.seat)
+                    .and_then(|data| data.as_ref().map(|png| png.len())),
                 pointer: {
                     let p = state.pointer_location();
                     (p.x, p.y)

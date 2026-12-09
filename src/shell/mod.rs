@@ -162,6 +162,8 @@ pub struct MeniscusState {
     pub(crate) inhibitors: lock::Inhibitors,
     /// The black behind the lock screen (one id, so it isn't redrawn needlessly).
     pub(crate) lock_black: smithay::backend::renderer::element::Id,
+    /// The screenshot flash's white (one id, so damage tracking follows it).
+    pub(crate) flash_white: smithay::backend::renderer::element::Id,
     /// What the pointer should look like, and whether meniscus draws it
     /// (on the hardware; nested, the host draws its own).
     pub cursor: smithay::input::pointer::CursorImageStatus,
@@ -188,6 +190,8 @@ pub struct MeniscusState {
     pub(crate) shots: Vec<screenshot::PendingShot>,
     /// Where screenshots go; `None`: ~/Pictures/Screenshots.
     pub(crate) shots_dir: Option<std::path::PathBuf>,
+    /// The white flash after a screenshot, while it fades.
+    pub(crate) flash: Option<screenshot::Flash>,
     /// A layer surface (say a notification) that took the keyboard when clicked.
     pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
@@ -365,6 +369,7 @@ impl MeniscusState {
             ),
             inhibitors: lock::Inhibitors::new(),
             lock_black: smithay::backend::renderer::element::Id::new(),
+            flash_white: smithay::backend::renderer::element::Id::new(),
             cursor: smithay::input::pointer::CursorImageStatus::default_named(),
             draw_cursor: false,
             cursors: cursor::Cursors::default(),
@@ -375,6 +380,7 @@ impl MeniscusState {
             copies: Vec::new(),
             shots: Vec::new(),
             shots_dir: None,
+            flash: None,
             x_display: None,
             locale: Vec::new(),
             helpers: Vec::new(),

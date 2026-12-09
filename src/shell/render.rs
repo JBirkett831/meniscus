@@ -476,6 +476,11 @@ impl MeniscusState {
             ));
             return elements;
         }
+        // A screenshot's white flash, above all but the pointer (never in
+        // a picture).
+        if show == Show::All {
+            elements.extend(self.flash_elements(shaders.as_ref(), name, origin, size, scale, now));
+        }
         // The ring is above everything, on the first monitor: open, or
         // resting small in its corner.
         if first
@@ -747,6 +752,57 @@ impl MeniscusState {
             elements.extend(page_elements);
         }
         elements
+    }
+
+    /// The white flash over what a screenshot just took, if it is on
+    /// monitor `name` (of page size `size`) and still fading at `now`.
+    fn flash_elements(
+        &self,
+        shaders: Option<&DropShaders>,
+        name: &str,
+        origin: Point,
+        size: Size,
+        scale: f64,
+        now: u64,
+    ) -> Option<MeniscusElement> {
+        use crate::model::screenshot::{ShotTarget, flash_alpha};
+        let flash = self.flash.as_ref()?;
+        let alpha = flash_alpha(flash.start, now)?;
+        match &flash.target {
+            ShotTarget::Screen { monitor } if monitor == name => {
+                let size =
+                    smithay::utils::Size::<f64, smithay::utils::Logical>::from((size.w, size.h))
+                        .to_physical_precise_round(scale);
+                Some(MeniscusElement::Solid(
+                    smithay::backend::renderer::element::solid::SolidColorRenderElement::new(
+                        self.flash_white.clone(),
+                        smithay::utils::Rectangle::from_size(size),
+                        now as usize,
+                        // Premultiplied white.
+                        [alpha, alpha, alpha, alpha],
+                        Kind::Unspecified,
+                    ),
+                ))
+            }
+            ShotTarget::Drop { monitor, id } if monitor == name => {
+                let (drop, page) = (self.desk.drop(*id)?, self.desk.size_of(*id)?);
+                let drop = self.look(*id, drop, page, now).drop;
+                let drop = drop.at(Point::new(
+                    drop.centre.x - origin.x,
+                    drop.centre.y - origin.y,
+                ));
+                // The whole outline: the app and its water ring.
+                let ring = drop.ring();
+                let outline = drop.sized(Size::new(
+                    drop.content.w + 2.0 * ring,
+                    drop.content.h + 2.0 * ring,
+                ));
+                Some(MeniscusElement::Shader(
+                    shaders?.fake_app(&outline, page, scale, 1.0, alpha),
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// Tell every app its last frame is on screen, so it can draw the next.

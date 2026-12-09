@@ -402,7 +402,36 @@ impl SeatHandler for MeniscusState {
 }
 
 impl SelectionHandler for MeniscusState {
-    type SelectionUserData = ();
+    /// A selection meniscus set itself: a screenshot's PNG. Apps' own
+    /// selections carry `None`.
+    type SelectionUserData = Option<std::sync::Arc<[u8]>>;
+
+    /// An app pastes the screenshot: written on a short-lived thread, so a
+    /// slow reader never holds up the screen. Anything else: nothing (the
+    /// fd closes).
+    fn send_selection(
+        &mut self,
+        _ty: smithay::wayland::selection::SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        user_data: &Self::SelectionUserData,
+    ) {
+        let Some(png) = user_data.clone().filter(|_| mime_type == "image/png") else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("clipboard".into())
+            .spawn(move || {
+                use std::io::Write;
+                if let Err(err) = std::fs::File::from(fd).write_all(&png) {
+                    tracing::debug!(%err, "could not paste the screenshot");
+                }
+            });
+        if let Err(err) = spawned {
+            tracing::warn!(%err, "could not start pasting the screenshot");
+        }
+    }
 }
 
 impl DataDeviceHandler for MeniscusState {
