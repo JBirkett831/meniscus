@@ -173,6 +173,7 @@ impl Page {
             prompt: false,
         });
         self.focused = Some(id);
+        self.keep_prompts_on_top();
     }
 
     /// Where `drop` (keeping its aspect) can go without touching any drop but
@@ -268,20 +269,38 @@ impl Page {
     /// round in the middle of the page, on top and focused. It may cover
     /// other drops: it is above them all until it goes.
     pub fn place_centre(&mut self, id: WindowId) {
-        let Some(mut drop) = self.drop(id) else {
-            return;
-        };
-        drop.round = true;
+        self.set_prompt(id);
+        let Some(drop) = self.drop(id) else { return };
         let middle = Point::new(self.size.w / 2.0, self.size.h / 2.0);
         self.place(id, drop.at(middle));
-        if let Some(i) = self.index(id) {
-            self.stack[i].prompt = true;
-            self.stack[i].drop.round = true;
-        }
+    }
+
+    /// Mark a window a password prompt (it keeps the mark on any page): its
+    /// drop becomes round, its wires are cut, and it stays above every other
+    /// drop on the page.
+    pub fn set_prompt(&mut self, id: WindowId) {
+        let e = self
+            .stack
+            .iter_mut()
+            .chain(self.away.iter_mut())
+            .find(|e| e.id == id);
+        let Some(e) = e else { return };
+        e.prompt = true;
+        // Round because it is a prompt, not a gadget (see `place`).
+        e.gadget = false;
+        e.drop.round = true;
         let partners: Vec<WindowId> = self.signal.partners(id).collect();
         for p in partners {
             self.signal.cut(id, p);
         }
+        self.keep_prompts_on_top();
+    }
+
+    /// Prompts are drawn (and clicked) above every other drop, whatever
+    /// else is raised.
+    fn keep_prompts_on_top(&mut self) {
+        // A stable sort: the order among prompts, and among the rest, stays.
+        self.stack.sort_by_key(|e| e.prompt);
     }
 
     pub fn is_prompt(&self, id: WindowId) -> bool {
@@ -550,6 +569,7 @@ impl Page {
         e.drop.centre = self.clamp(e.drop);
         self.stack.push(e);
         self.focused = Some(id);
+        self.keep_prompts_on_top();
         true
     }
 
@@ -699,13 +719,14 @@ impl Page {
 
     /// Step a drop along drop → puddle → full page → drop: spread it into a
     /// puddle in the middle of the page, then fill the page edge to edge,
-    /// then bring it back to the size it had. A gadget skips the full page.
+    /// then bring it back to the size it had. A gadget or a prompt skips the
+    /// full page.
     pub fn toggle_puddle(&mut self, id: WindowId) {
         let page = self.size;
         let Some(i) = self.index(id) else { return };
         let e = self.stack[i];
         match e.before_puddle {
-            Some(size) if e.full || e.gadget => {
+            Some(size) if e.full || e.gadget || e.prompt => {
                 self.stack[i].drop.content = size;
                 self.stack[i].before_puddle = None;
                 self.stack[i].full = false;
@@ -730,6 +751,7 @@ impl Page {
         if let Some(i) = self.index(id) {
             let e = self.stack.remove(i);
             self.stack.push(e);
+            self.keep_prompts_on_top();
         }
     }
 
@@ -788,12 +810,12 @@ impl Page {
     }
 
     /// Fill the page edge to edge (an app asked for full screen), or go
-    /// back to the size it had before. Gadgets never fill the page.
+    /// back to the size it had before. Gadgets and prompts never fill the page.
     pub fn set_full(&mut self, id: WindowId, on: bool) {
         let page = self.size;
         let Some(i) = self.index(id) else { return };
         let e = &mut self.stack[i];
-        if on && !e.full && !e.gadget {
+        if on && !e.full && !e.gadget && !e.prompt {
             e.before_puddle.get_or_insert(e.drop.content);
             e.drop = e
                 .drop
@@ -1257,6 +1279,48 @@ mod tests {
         assert!(!page.put_away(WindowId(2)));
         assert!(!page.is_away(WindowId(2)));
         assert!(page.drop(WindowId(2)).is_some());
+    }
+
+    #[test]
+    fn a_prompt_stays_above_every_other_drop() {
+        let mut page = Page::new(Size::new(1000.0, 800.0));
+        page.add(WindowId(1), Size::new(400.0, 300.0));
+        page.add(WindowId(2), Size::new(400.0, 300.0));
+        page.add(WindowId(3), Size::new(360.0, 360.0));
+        page.place_centre(WindowId(3));
+        page.focus(WindowId(1));
+        assert_eq!(page.focused(), Some(WindowId(1)), "focus may still move");
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        page.raise(WindowId(2));
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        // A drop opened, or brought back, after it goes below it too.
+        page.add(WindowId(4), Size::new(300.0, 200.0));
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        assert!(page.put_away(WindowId(1)));
+        assert!(page.restore(WindowId(1)));
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        // It takes the click in the middle, over whatever is under it.
+        assert_eq!(page.window_at(Point::new(500.0, 400.0)), Some(WindowId(3)));
+        page.focus(WindowId(3));
+        assert_eq!(page.focused(), Some(WindowId(3)));
+    }
+
+    #[test]
+    fn a_prompt_never_fills_the_page_and_stays_round() {
+        let mut page = Page::new(Size::new(1000.0, 800.0));
+        page.add(WindowId(1), Size::new(360.0, 360.0));
+        page.place_centre(WindowId(1));
+        let before = page.drop(WindowId(1)).unwrap().content;
+        page.set_full(WindowId(1), true);
+        assert!(!page.is_full(WindowId(1)));
+        assert!(page.drop(WindowId(1)).unwrap().round);
+        for _ in 0..3 {
+            page.toggle_puddle(WindowId(1));
+            assert!(!page.is_full(WindowId(1)));
+            assert!(page.drop(WindowId(1)).unwrap().round);
+        }
+        page.toggle_puddle(WindowId(1));
+        assert_eq!(page.drop(WindowId(1)).unwrap().content, before);
     }
 
     #[test]

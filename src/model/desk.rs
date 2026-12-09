@@ -38,6 +38,8 @@ pub struct Desk {
     active: usize,
     /// The Settings window (see `set_settings`).
     settings: Option<WindowId>,
+    /// Password prompts (see `place_centre`): they keep the mark on any page.
+    prompts: Vec<WindowId>,
 }
 
 impl Desk {
@@ -94,8 +96,13 @@ impl Desk {
         if let Some(f) = gone.page.focused {
             target.focus(f);
         }
-        if let Some(id) = self.settings {
-            self.remark_settings(id);
+        let marked: Vec<WindowId> = self
+            .settings
+            .into_iter()
+            .chain(self.prompts.clone())
+            .collect();
+        for id in marked {
+            self.remark(id);
         }
         self.active = if gone.page.focused.is_some() {
             0
@@ -147,6 +154,9 @@ impl Desk {
     /// A password prompt: round in the middle of its page, on top, focused.
     pub fn place_centre(&mut self, id: WindowId) {
         if let Some(i) = self.index_of(id) {
+            if !self.prompts.contains(&id) {
+                self.prompts.push(id);
+            }
             self.monitors[i].page.place_centre(id);
             self.active = i;
         }
@@ -160,7 +170,7 @@ impl Desk {
     /// Mark the Settings window (it keeps the mark on any page).
     pub fn set_settings(&mut self, id: WindowId) {
         self.settings = Some(id);
-        self.remark_settings(id);
+        self.remark(id);
     }
 
     pub fn is_settings(&self, id: WindowId) -> bool {
@@ -173,11 +183,15 @@ impl Desk {
     }
 
     /// A page forgets the mark when a window moves to another page.
-    fn remark_settings(&mut self, id: WindowId) {
-        if self.settings == Some(id)
-            && let Some(i) = self.index_of(id)
-        {
+    /// Put back the marks a window loses when it moves to another page:
+    /// Settings, or password prompt.
+    fn remark(&mut self, id: WindowId) {
+        let Some(i) = self.index_of(id) else { return };
+        if self.settings == Some(id) {
             self.monitors[i].page.set_settings(id);
+        }
+        if self.prompts.contains(&id) {
+            self.monitors[i].page.set_prompt(id);
         }
     }
 
@@ -232,6 +246,7 @@ impl Desk {
     }
 
     pub fn remove(&mut self, id: WindowId) {
+        self.prompts.retain(|&p| p != id);
         if let Some(i) = self.index_of(id) {
             self.monitors[i].page.remove(id);
         }
@@ -273,7 +288,7 @@ impl Desk {
                 moved.centre = m.to_page(centre);
                 m.page.place(id, moved);
                 self.active = to;
-                self.remark_settings(id);
+                self.remark(id);
             }
             None => self.monitors[from].page.move_by(id, dx, dy),
         }
@@ -315,7 +330,7 @@ impl Desk {
             };
             self.monitors[from].page.remove(id);
             self.monitors[to].page.place(id, drop);
-            self.remark_settings(id);
+            self.remark(id);
         }
         self.active = to;
         self.monitors[to].page.place_beside(id, opener)
@@ -550,7 +565,7 @@ impl Desk {
         }
         self.monitors[to].page.place_free(id, drop);
         self.active = to;
-        self.remark_settings(id);
+        self.remark(id);
     }
 
     fn index_of(&self, id: WindowId) -> Option<usize> {
@@ -737,6 +752,33 @@ mod tests {
         assert!(d.is_settings(WindowId(1)));
         d.put_away(WindowId(1));
         assert_eq!(d.bead_position(WindowId(1)), Some(d.corner_bead_point()));
+    }
+
+    #[test]
+    fn a_prompt_stays_a_prompt_on_another_page() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(100.0, 100.0));
+        d.add(
+            WindowId(2),
+            Size::new(360.0, 360.0),
+            Point::new(100.0, 100.0),
+        );
+        d.place_centre(WindowId(2));
+        let before = d.drop(WindowId(2)).unwrap().centre;
+        d.move_by(WindowId(2), 1700.0 - before.x, 0.0);
+        assert_eq!(d.monitor_of(WindowId(2)), Some("DP-1"));
+        assert!(d.is_prompt(WindowId(2)));
+        assert!(!d.is_gadget(WindowId(2)));
+        assert!(!d.put_away(WindowId(2)));
+        d.set_full(WindowId(2), true);
+        assert!(!d.is_full(WindowId(2)));
+        assert!(d.drop(WindowId(2)).unwrap().round);
+        // Its monitor goes: back on the first page, still a prompt, on top.
+        d.remove_monitor("DP-1");
+        assert!(d.is_prompt(WindowId(2)));
+        assert!(!d.put_away(WindowId(2)));
+        d.focus(WindowId(1));
+        assert_eq!(d.windows_bottom_to_top().last(), Some(&WindowId(2)));
     }
 
     #[test]
