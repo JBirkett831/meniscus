@@ -144,6 +144,19 @@ impl Desk {
         }
     }
 
+    /// A password prompt: round in the middle of its page, on top, focused.
+    pub fn place_centre(&mut self, id: WindowId) {
+        if let Some(i) = self.index_of(id) {
+            self.monitors[i].page.place_centre(id);
+            self.active = i;
+        }
+    }
+
+    pub fn is_prompt(&self, id: WindowId) -> bool {
+        self.index_of(id)
+            .is_some_and(|i| self.monitors[i].page.is_prompt(id))
+    }
+
     /// Mark the Settings window (it keeps the mark on any page).
     pub fn set_settings(&mut self, id: WindowId) {
         self.settings = Some(id);

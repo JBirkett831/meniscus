@@ -61,8 +61,13 @@ impl MeniscusState {
 
     /// A window just appeared with this app id: if it's the app's only window,
     /// put its drop where the app's drop was last time.
+    /// A password prompt is never remembered (nor recalled): it always opens
+    /// in the middle.
     pub(crate) fn recall_drop(&mut self, id: WindowId, app_id: Option<String>) {
         let Some(app_id) = app_id else { return };
+        if self.desk.is_prompt(id) {
+            return;
+        }
         let first = !self.memory.app_ids.values().any(|a| *a == app_id);
         self.memory.app_ids.insert(id, app_id.clone());
         if !first {

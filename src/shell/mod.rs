@@ -59,7 +59,7 @@ use smithay::{
 
 use crate::model::{
     Page, Point, Region, Size, WindowId,
-    bindings::{Bindings, is_gadget, is_hidden_helper, is_settings_app},
+    bindings::{Bindings, is_gadget, is_hidden_helper, is_prompt, is_settings_app},
     desk::Desk,
     view,
 };
@@ -1051,7 +1051,11 @@ impl MeniscusState {
         self.desk
             .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
         self.windows.push((id, window));
-        self.note_for_reopen(id, app_id.clone());
+        let prompt = app_id.as_deref().is_some_and(is_prompt);
+        if !prompt {
+            // A prompt is never reopened nor remembered.
+            self.note_for_reopen(id, app_id.clone());
+        }
         let gadget = app_id.as_deref().is_some_and(is_gadget);
         if gadget {
             self.desk.set_gadget(id);
@@ -1061,6 +1065,9 @@ impl MeniscusState {
             self.desk.set_settings(id);
             self.settings_launch = None;
             self.start_settings_open(id);
+        }
+        if prompt {
+            self.desk.place_centre(id);
         }
         self.recall_drop(id, app_id);
         if gadget {

@@ -132,8 +132,8 @@ impl MeniscusState {
             return;
         };
         if !toplevel.is_initial_configure_sent() {
-            // A gadget knows its own size: let it choose.
-            let gadget =
+            // A gadget or a prompt knows its own size: let it choose.
+            let own_size =
                 smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
                     states
                         .data_map
@@ -141,8 +141,10 @@ impl MeniscusState {
                         .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()))
                 })
                 .as_deref()
-                .is_some_and(crate::model::bindings::is_gadget);
-            if gadget {
+                .is_some_and(|a| {
+                    crate::model::bindings::is_gadget(a) || crate::model::bindings::is_prompt(a)
+                });
+            if own_size {
                 toplevel.with_pending_state(|s| s.size = None);
             }
             toplevel.send_configure();

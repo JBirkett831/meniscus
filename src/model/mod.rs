@@ -83,6 +83,8 @@ struct Entry {
     gadget: bool,
     /// The Settings drop: never wired, and put away into the corner bead.
     settings: bool,
+    /// A password prompt: round, in the middle, never wired, never put away.
+    prompt: bool,
 }
 
 /// The page: one per monitor. Holds drops from bottom to top.
@@ -168,6 +170,7 @@ impl Page {
             full: false,
             gadget: false,
             settings: false,
+            prompt: false,
         });
         self.focused = Some(id);
     }
@@ -261,6 +264,33 @@ impl Page {
         self.place(id, found);
     }
 
+    /// Mark a window a password prompt and put its drop (keeping its size)
+    /// round in the middle of the page, on top and focused. It may cover
+    /// other drops: it is above them all until it goes.
+    pub fn place_centre(&mut self, id: WindowId) {
+        let Some(mut drop) = self.drop(id) else {
+            return;
+        };
+        drop.round = true;
+        let middle = Point::new(self.size.w / 2.0, self.size.h / 2.0);
+        self.place(id, drop.at(middle));
+        if let Some(i) = self.index(id) {
+            self.stack[i].prompt = true;
+            self.stack[i].drop.round = true;
+        }
+        let partners: Vec<WindowId> = self.signal.partners(id).collect();
+        for p in partners {
+            self.signal.cut(id, p);
+        }
+    }
+
+    pub fn is_prompt(&self, id: WindowId) -> bool {
+        self.stack
+            .iter()
+            .chain(self.away.iter())
+            .any(|e| e.id == id && e.prompt)
+    }
+
     /// Put a window's drop exactly here (on top, focused), or move an existing
     /// one there. The drop is kept within reach, like any other.
     pub fn place(&mut self, id: WindowId, drop: Drop) {
@@ -283,6 +313,7 @@ impl Page {
                 // Coming from another page: only gadgets are round.
                 gadget: drop.round,
                 settings: false,
+                prompt: false,
             }),
             None => return,
         }
@@ -362,6 +393,8 @@ impl Page {
             || self.is_gadget(b)
             || self.is_settings(a)
             || self.is_settings(b)
+            || self.is_prompt(a)
+            || self.is_prompt(b)
         {
             return false;
         }
@@ -490,8 +523,9 @@ impl Page {
     // ---- Beads ----
 
     /// Put a drop away as a bead. Focus goes to the next drop down.
+    /// A password prompt stays out until it is answered.
     pub fn put_away(&mut self, id: WindowId) -> bool {
-        let Some(i) = self.index(id) else {
+        let Some(i) = self.index(id).filter(|&i| !self.stack[i].prompt) else {
             return false;
         };
         let mut e = self.stack.remove(i);
@@ -1188,6 +1222,41 @@ mod tests {
         assert!(!page.drop(WindowId(2)).unwrap().round);
         assert!(!page.link(WindowId(1), WindowId(2), WireKind::Opened));
         assert!(!page.link(WindowId(2), WindowId(1), WireKind::Opened));
+    }
+
+    #[test]
+    fn a_prompt_opens_round_in_the_middle_on_top_and_focused() {
+        let mut page = Page::new(Size::new(1000.0, 800.0));
+        page.add(WindowId(1), Size::new(400.0, 300.0));
+        page.add(WindowId(2), Size::new(400.0, 300.0));
+        page.add(WindowId(3), Size::new(360.0, 360.0));
+        page.focus(WindowId(1));
+        page.place_centre(WindowId(3));
+        let d = page.drop(WindowId(3)).unwrap();
+        assert!(d.round);
+        assert!(
+            (d.centre.x - 500.0).abs() < 1e-6 && (d.centre.y - 400.0).abs() < 1e-6,
+            "{d:?}"
+        );
+        assert_eq!(page.windows_bottom_to_top().last(), Some(&WindowId(3)));
+        assert_eq!(page.focused(), Some(WindowId(3)));
+        assert!(page.is_prompt(WindowId(3)));
+        assert!(!page.is_prompt(WindowId(1)));
+    }
+
+    #[test]
+    fn a_prompt_gets_no_wire_and_cannot_be_put_away() {
+        let mut page = Page::new(Size::new(1000.0, 800.0));
+        page.add(WindowId(1), Size::new(400.0, 300.0));
+        page.add(WindowId(2), Size::new(360.0, 360.0));
+        page.place_centre(WindowId(2));
+        assert!(!page.link(WindowId(1), WindowId(2), WireKind::Opened));
+        assert!(!page.link(WindowId(2), WindowId(1), WireKind::Parent));
+        assert!(!page.link(WindowId::WHEEL, WindowId(2), WireKind::Opened));
+        assert!(page.signal().wires().is_empty());
+        assert!(!page.put_away(WindowId(2)));
+        assert!(!page.is_away(WindowId(2)));
+        assert!(page.drop(WindowId(2)).is_some());
     }
 
     #[test]

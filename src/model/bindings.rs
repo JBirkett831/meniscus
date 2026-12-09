@@ -97,6 +97,12 @@ pub fn is_settings_app(app_id: &str) -> bool {
     app_id == "safyre-settings"
 }
 
+/// Password prompts (Safyre's polkit agent): a round drop in the middle of
+/// the page, above everything, never wired, never put away, never remembered.
+pub fn is_prompt(app_id: &str) -> bool {
+    app_id == "safyre-polkit-agent"
+}
+
 /// Helpers that open a window only to be invisible (Plasma hides them):
 /// they get no drop.
 pub fn is_hidden_helper(app_id: &str) -> bool {
@@ -323,6 +329,12 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_safyre_prompt_is_a_prompt() {
+        assert!(is_prompt("safyre-polkit-agent"));
+        assert!(!is_prompt("safyre-settings"));
+    }
 
     #[test]
     fn the_list_matches_what_the_keys_do() {
