@@ -528,6 +528,7 @@ mod tests {
         );
         let s = scene(&g, PAGE, 1100);
         assert_ne!(drops(&s)[0].0.centre.x, 960.0);
+        assert_eq!(text(&s, "Safyre").unwrap().0.x, drops(&s)[0].0.centre.x);
         assert_eq!(rings(&s), 1);
         let s = scene(&g, PAGE, 1000 + 700);
         assert_eq!(drops(&s)[0].0.centre.x, 960.0);
