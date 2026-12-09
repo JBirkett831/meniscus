@@ -6,6 +6,7 @@ pub mod bindings;
 pub mod desk;
 pub mod desktop;
 pub mod drop;
+pub mod greeter;
 pub mod memory;
 pub mod motion;
 pub mod motion_feed;
@@ -1571,17 +1572,23 @@ mod tests {
     /// Review focus 5: the model must stay free of Smithay.
     #[test]
     fn model_does_not_use_smithay() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/model");
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            let text = std::fs::read_to_string(&path).unwrap();
-            let needle = ["smith", "ay::"].concat();
-            assert!(
-                !text.contains(&needle),
-                "{} mentions {needle}",
-                path.display()
-            );
+        fn check(dir: &std::path::Path) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let needle = ["smith", "ay::"].concat();
+                assert!(
+                    !text.contains(&needle),
+                    "{} mentions {needle}",
+                    path.display()
+                );
+            }
         }
+        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/model"));
     }
 
     // ---- The wheel ----

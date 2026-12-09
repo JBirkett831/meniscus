@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod fake_greetd;
+
 use std::{
     collections::{HashMap, HashSet},
     io::Write,

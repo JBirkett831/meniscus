@@ -3,6 +3,7 @@
 
 pub mod cursor;
 pub mod drops;
+pub mod greeter;
 mod handlers;
 pub mod input;
 pub mod launcher;
