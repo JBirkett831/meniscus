@@ -38,7 +38,6 @@ enum Sent {
     Cancel,
 }
 
-#[derive(Debug)]
 pub struct Flow {
     pub phase: Phase,
     pub note: Option<String>,
@@ -46,6 +45,23 @@ pub struct Flow {
     first_answer: Option<String>,
     open: bool,
     awaiting: VecDeque<Sent>,
+}
+
+// Hand-written so a typed password can never reach a log.
+impl std::fmt::Debug for Flow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Flow")
+            .field("phase", &self.phase)
+            .field("note", &self.note)
+            .field(
+                "typed",
+                &format_args!("<hidden, {} chars>", self.typed_len()),
+            )
+            .field("first_answer", &self.first_answer.is_some())
+            .field("open", &self.open)
+            .field("awaiting", &self.awaiting)
+            .finish()
+    }
 }
 
 /// Overwrites a secret with zeros (safe code) and empties it.
@@ -309,6 +325,31 @@ mod tests {
         );
         assert_eq!(f.typed_len(), 0);
         assert_eq!(f.shown_text(), None);
+    }
+
+    #[test]
+    fn flow_debug_hides_the_password() {
+        let mut f = Flow::new();
+        type_str(&mut f, "hunter2");
+        assert!(!format!("{f:?}").contains("hunter2"));
+        f.key(Key::Enter, "safyre");
+        assert!(!format!("{f:?}").contains("hunter2"));
+        let mut g = crate::model::greeter::Greeter::new(
+            vec![crate::model::greeter::users::User {
+                name: "safyre".into(),
+                display: "Safyre".into(),
+                uid: 1000,
+            }],
+            vec![session()],
+            &Default::default(),
+        )
+        .unwrap();
+        for c in "hunter2".chars() {
+            g.key(Key::Char(c), 0);
+        }
+        assert!(!format!("{g:?}").contains("hunter2"));
+        g.key(Key::Enter, 0);
+        assert!(!format!("{g:?}").contains("hunter2"));
     }
 
     #[test]
