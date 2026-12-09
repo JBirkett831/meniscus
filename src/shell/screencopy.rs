@@ -29,7 +29,7 @@ use wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
 };
 
-use super::MeniscusState;
+use super::{MeniscusState, render::Show};
 
 /// What one frame request is for: a region of the output, in physical px.
 #[derive(Debug, Clone)]
@@ -170,19 +170,20 @@ fn output_rect(output: &smithay::output::Output) -> Rectangle<i32, smithay::util
 }
 
 impl MeniscusState {
+    /// Whether screen copies or screenshots are waiting to be drawn.
     pub fn has_copies(&self) -> bool {
-        !self.copies.is_empty()
+        !self.copies.is_empty() || !self.shots.is_empty()
     }
 
-    /// Draw the page into every waiting screen copy, with `renderer`. With
-    /// no renderer (no GPU) they fail.
-    pub fn serve_copies(&mut self, renderer: Option<&mut GlesRenderer>) {
+    /// Draw the page into every waiting screenshot and screen copy, with
+    /// `renderer`. With no renderer (no GPU) they fail.
+    pub fn serve_copies(&mut self, mut renderer: Option<&mut GlesRenderer>) {
+        self.serve_shots(renderer.as_deref_mut());
         let copies = std::mem::take(&mut self.copies);
         if copies.is_empty() {
             return;
         }
         // Each monitor asked for is drawn once.
-        let mut renderer = renderer;
         let mut pixels: std::collections::HashMap<String, Option<(i32, Vec<u8>)>> =
             std::collections::HashMap::new();
         for copy in copies {
@@ -192,7 +193,7 @@ impl MeniscusState {
             if !pixels.contains_key(&copy.output) {
                 let drawn = renderer
                     .as_deref_mut()
-                    .and_then(|r| self.render_for_copy(r, &copy.output));
+                    .and_then(|r| self.render_for_copy(r, &copy.output, Show::All));
                 pixels.insert(copy.output.clone(), drawn);
             }
             let ok = pixels[&copy.output]
@@ -216,11 +217,13 @@ impl MeniscusState {
         }
     }
 
-    /// A whole monitor, rendered offscreen: (width, RGBA rows top to bottom).
-    fn render_for_copy(
+    /// A whole monitor (what `show` asks for of it), rendered offscreen:
+    /// (width, RGBA rows top to bottom).
+    pub(crate) fn render_for_copy(
         &mut self,
         renderer: &mut GlesRenderer,
         name: &str,
+        show: Show,
     ) -> Option<(i32, Vec<u8>)> {
         let output = self.outputs().into_iter().find(|o| o.name() == name)?;
         let rect = output_rect(&output);
@@ -229,7 +232,7 @@ impl MeniscusState {
             return None;
         }
         let scale = output.current_scale().fractional_scale();
-        let elements = self.render_monitor(renderer, name, scale);
+        let elements = self.render_monitor_as(renderer, name, scale, show);
         let colour = self.page_colour();
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr8888, (w, h).into())

@@ -81,6 +81,8 @@ enum Command {
     ServeMotion(std::path::PathBuf),
     /// Read settings from this file, and again when it changes.
     WatchSettings(std::path::PathBuf),
+    /// Save screenshots in this folder instead of ~/Pictures/Screenshots.
+    ShotsDir(std::path::PathBuf),
     /// Answered once everything sent before it has been handled.
     Barrier(mpsc::Sender<()>),
     Stop,
@@ -223,6 +225,11 @@ impl Headless {
         self.send_and_wait(Command::WatchSettings(path));
     }
 
+    /// Save screenshots in `dir` instead of ~/Pictures/Screenshots.
+    pub fn set_shots_dir(&self, dir: std::path::PathBuf) {
+        self.send_and_wait(Command::ShotsDir(dir));
+    }
+
     /// Plug in another monitor (`w` x `h` physical px at `scale`), to the
     /// right of the others.
     pub fn add_monitor(&self, name: &str, w: i32, h: i32, scale: f64) {
@@ -342,6 +349,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 tracing::warn!(?err, "could not serve the motion socket");
             }
         }
+        Command::ShotsDir(dir) => state.shots_dir = Some(dir),
         Command::Barrier(reply) => {
             let _ = reply.send(());
         }

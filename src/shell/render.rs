@@ -47,6 +47,18 @@ fn physical(
         .to_physical_precise_round(scale)
 }
 
+/// What to draw of a monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// Everything, as on the screen.
+    All,
+    /// For a screenshot: everything but the pointer.
+    Shot,
+    /// For a screenshot of one drop: the page under it and that drop,
+    /// nothing else (no pointer, ring, layers, ghosts, beads or other drops).
+    Drop(WindowId),
+}
+
 /// A drop's shader elements, reused while the drop doesn't change so the
 /// damage tracker knows nothing needs redrawing.
 pub(crate) struct CachedDrop {
@@ -377,6 +389,21 @@ impl MeniscusState {
         name: &str,
         scale: f64,
     ) -> Vec<MeniscusElement> {
+        self.render_monitor_as(renderer, name, scale, Show::All)
+    }
+
+    /// `render_monitor`, showing only what `show` asks for.
+    pub fn render_monitor_as(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        name: &str,
+        scale: f64,
+        show: Show,
+    ) -> Vec<MeniscusElement> {
+        let only = match show {
+            Show::Drop(id) => Some(id),
+            Show::All | Show::Shot => None,
+        };
         let shaders = match DropShaders::get(renderer) {
             Ok(shaders) => Some(shaders),
             Err(err) => {
@@ -396,12 +423,14 @@ impl MeniscusState {
         let on = |d: Drop| d.at(at(d.centre));
         let now = self.motion_now();
         // A drop filling this screen edge to edge hides everything under it.
+        // (One drop alone is never covered.)
         let cover = self
             .desk
             .windows_bottom_to_top()
             .into_iter()
             .rev()
-            .find(|&id| self.desk.is_full(id) && self.desk.monitor_of(id) == Some(name));
+            .find(|&id| self.desk.is_full(id) && self.desk.monitor_of(id) == Some(name))
+            .filter(|_| only.is_none());
         // The page under every drop (wires, ripples, wallpaper layers), and
         // the same drawn small for the frosted glass to blur.
         let page_elements = match &shaders {
@@ -415,7 +444,11 @@ impl MeniscusState {
             _ => None,
         };
         // The pointer (when meniscus draws it) is above everything, locked or not.
-        let mut elements = self.cursor_elements(renderer, scale, origin);
+        let mut elements = if show == Show::All {
+            self.cursor_elements(renderer, scale, origin)
+        } else {
+            Vec::new()
+        };
         // Locked: the lock screen over black, and nothing else at all.
         if self.is_locked() {
             if let Some(lock) = self.lock_surface_on(name) {
@@ -445,7 +478,10 @@ impl MeniscusState {
         }
         // The ring is above everything, on the first monitor: open, or
         // resting small in its corner.
-        if first && let Some(shaders) = &shaders {
+        if first
+            && only.is_none()
+            && let Some(shaders) = &shaders
+        {
             match self.launcher.clone() {
                 Some(open) => elements.extend(super::launcher::ring_elements(
                     &open,
@@ -460,14 +496,14 @@ impl MeniscusState {
             }
         }
         // Notifications and other layers above the drops (below the ring).
-        if first {
+        if first && only.is_none() {
             let above = self.layer_elements(renderer, &super::layers::ABOVE, scale);
             elements.extend(above);
         }
         // Closed drops drying away, above the drops still here. One
         // shrinking into Settings' corner bead goes beneath the beads.
         let mut corner_ghosts = Vec::new();
-        if let Some(shaders) = &shaders {
+        if let (Some(shaders), None) = (&shaders, only) {
             for ghost in &self.ghosts {
                 let look = ghost.motion.look(ghost.drop, ghost.page, now);
                 if look.water > 0.0 {
@@ -506,7 +542,7 @@ impl MeniscusState {
             }
         }
         // Then beads (on the page, so hidden under a full drop).
-        if let (Some(shaders), None) = (&shaders, cover) {
+        if let (Some(shaders), None, None) = (&shaders, cover, only) {
             // The name of the put-away app under the pointer, above its bead.
             if let Some((id, label)) = &self.bead_hover
                 && self.desk.is_away(*id)
@@ -589,6 +625,9 @@ impl MeniscusState {
             smithay::utils::Point::<f64, smithay::utils::Logical>::from((origin.x, origin.y))
                 .to_physical_precise_round::<f64, i32>(scale);
         for id in self.desk.windows_bottom_to_top().into_iter().rev() {
+            if only.is_some_and(|only| only != id) {
+                continue;
+            }
             let (Some(window), Some(loc), Some(drop), Some(page)) = (
                 self.window(id).cloned(),
                 self.render_location(id),

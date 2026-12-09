@@ -70,6 +70,8 @@ enum KeyOutcome {
     Media(&'static [&'static str]),
     /// Mod+C / Mod+V: send the app Ctrl+C / Ctrl+V instead.
     Clipboard(Keycode),
+    /// Print / Alt+Print.
+    Screenshot(crate::model::screenshot::Shot),
 }
 
 /// Run a media key's command in the background. It isn't an app, so it
@@ -209,8 +211,26 @@ impl MeniscusState {
                 if me.is_locked() {
                     return FilterResult::Forward;
                 }
+                // Print / Alt+Print, matched on the key itself (with Alt
+                // held, xkb reports Print as Sys_Req).
+                if let Some(shot) = keysym
+                    .raw_syms()
+                    .first()
+                    .and_then(|raw| crate::model::bindings::screenshot_key(mods, raw.raw()))
+                {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Screenshot(shot)));
+                }
                 let sym = keysym.modified_sym();
-                let action = bindings.action(mods, sym.raw());
+                // Mod+Shift+3/4 (the Mac's screenshot keys): with Shift held
+                // xkb reports the shifted symbol (`#`, `$`, or whatever the
+                // layout puts there), so also try the key's unshifted one.
+                let action = bindings.action(mods, sym.raw()).or_else(|| {
+                    keysym
+                        .raw_latin_sym_or_raw_current_sym()
+                        .and_then(|raw| bindings.action(mods, raw.raw()))
+                        .filter(|a| matches!(a, Action::Screenshot(_)))
+                });
                 // While the ring is open every key is the ring's; only
                 // toggling it and quitting still work as shortcuts.
                 if me.launcher.is_some() {
@@ -259,6 +279,7 @@ impl MeniscusState {
             }
             Some(KeyOutcome::Media(argv)) => run_media(argv),
             Some(KeyOutcome::Clipboard(keycode)) => self.send_as_ctrl(keycode, time),
+            Some(KeyOutcome::Screenshot(shot)) => self.take_screenshot(shot),
             Some(KeyOutcome::Sleep) => {
                 tracing::info!("power key: going to sleep");
                 // Off the main loop: systemctl waits on logind.
@@ -354,8 +375,7 @@ impl MeniscusState {
             Action::ReopenClosed => self.reopen_closed(),
             Action::OpenSettings => self.open_settings(),
             Action::Quit => self.quit(),
-            // Wired up in the next task.
-            Action::Screenshot(_) => {}
+            Action::Screenshot(shot) => self.take_screenshot(shot),
         }
     }
 

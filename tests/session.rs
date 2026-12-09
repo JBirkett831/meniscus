@@ -290,3 +290,194 @@ fn a_screen_copy_shows_the_drops() {
         "the app is in the copy"
     );
 }
+
+// ---- Screenshots (Print, Alt+Print) ----
+
+const KEY_SYSRQ: u32 = 99 + 8;
+const KEY_LEFTSHIFT: u32 = 42 + 8;
+const KEY_3: u32 = 4 + 8;
+
+/// A fresh, empty folder for one test's screenshots.
+fn shots_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "meniscus-shots-{}-{name}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// The screenshots saved in `dir`, sorted.
+fn pngs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("Screenshot ") && name.ends_with(".png")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// (width, height, RGBA pixels) of a saved PNG.
+fn decode(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::fs::File::open(path).unwrap());
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+fn no_gpu() -> bool {
+    if meniscus::backend::offscreen::gpu_renderer().is_err() {
+        eprintln!("skipping: no GPU");
+        return true;
+    }
+    false
+}
+
+#[test]
+fn print_saves_the_pointers_monitor_as_a_png() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("print");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.add_monitor("HDMI-A-1", 1280, 720, 1.0);
+    meniscus.pointer_motion(SIZE.0 as f64 + 300.0, 200.0);
+    tap(&meniscus, KEY_SYSRQ);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (w, h, px) = decode(&files[0]);
+    assert_eq!((w, h), (1280, 720));
+    for i in (0..px.len() / 4).step_by(997) {
+        assert_eq!(px[i * 4 + 3], 255, "pixel {i} is opaque");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn alt_print_saves_the_focused_drop_on_transparent() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    meniscus.set_motion(false);
+    let dir = shots_dir("alt-print");
+    meniscus.set_shots_dir(dir.clone());
+    let mut client = Client::connect(&meniscus);
+    let _seat = client.bind_seat();
+    let _app = client.mapped_toplevel(); // filled with 0x80 grey
+    let snap = eventually(&meniscus, |s| s.page.drop(A).is_some());
+    let drop = snap.page.drop(A).unwrap();
+    let crop = meniscus::model::screenshot::crop(&drop, snap.page.size(), 1.0, SIZE).unwrap();
+    meniscus.key(KEY_LEFTALT, true);
+    tap(&meniscus, KEY_SYSRQ);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (w, h, px) = decode(&files[0]);
+    assert_eq!((w as i32, h as i32), (crop.w, crop.h));
+    assert_eq!(px[3], 0, "the corner is transparent");
+    let (cx, cy) = (drop.centre.x as i32 - crop.x, drop.centre.y as i32 - crop.y);
+    let i = ((cy * crop.w + cx) * 4) as usize;
+    assert_eq!(px[i + 3], 255, "the middle is opaque");
+    assert_ne!(&px[i..i + 3], &[0xfb, 0xfb, 0xfa], "the app is in it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn alt_print_with_no_drop_takes_the_screen() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("alt-print-none");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.key(KEY_LEFTALT, true);
+    tap(&meniscus, KEY_SYSRQ);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (w, h, _) = decode(&files[0]);
+    assert_eq!((w as i32, h as i32), SIZE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_shots_in_a_second_keep_both() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("two");
+    meniscus.set_shots_dir(dir.clone());
+    tap(&meniscus, KEY_SYSRQ);
+    tap(&meniscus, KEY_SYSRQ);
+    eventually(&meniscus, |_| pngs(&dir).len() >= 2);
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 2, "{files:?}");
+    for f in &files {
+        let (w, h, _) = decode(f);
+        assert_eq!((w as i32, h as i32), SIZE);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn locked_print_takes_nothing() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("locked");
+    meniscus.set_shots_dir(dir.clone());
+    let mut locker = Client::connect(&meniscus);
+    let _seat = locker.bind_seat();
+    let _ = locker.lock_session();
+    assert!(meniscus.snapshot().locked);
+    tap(&meniscus, KEY_SYSRQ);
+    meniscus.snapshot();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(pngs(&dir).is_empty(), "nothing saved while locked");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Mac shortcut (Mod+Shift+3; Mod is Alt in headless, Super on a Mac)
+/// goes through the real key path: with Shift held xkb reports `#`, so it
+/// only works by falling back to the key's unshifted symbol.
+#[test]
+fn mod_shift_3_takes_a_screenshot() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    let dir = shots_dir("mod-shift-3");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.key(KEY_LEFTALT, true);
+    meniscus.key(KEY_LEFTSHIFT, true);
+    tap(&meniscus, KEY_3);
+    meniscus.key(KEY_LEFTSHIFT, false);
+    meniscus.key(KEY_LEFTALT, false);
+    eventually(&meniscus, |_| !pngs(&dir).is_empty());
+    let files = pngs(&dir);
+    assert_eq!(files.len(), 1, "{files:?}");
+    let (w, h, _) = decode(&files[0]);
+    assert_eq!((w as i32, h as i32), SIZE);
+    let _ = std::fs::remove_dir_all(&dir);
+}

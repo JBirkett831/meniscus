@@ -15,6 +15,7 @@ pub mod polkit_agent;
 pub mod render;
 mod reopen;
 pub mod screencopy;
+pub mod screenshot;
 pub mod session;
 pub mod settings;
 mod signal;
@@ -183,6 +184,10 @@ pub struct MeniscusState {
     pub vt_switch: Option<Box<dyn FnMut(i32)>>,
     /// Screen copies waiting to be drawn.
     pub(crate) copies: Vec<screencopy::PendingCopy>,
+    /// Screenshots waiting to be drawn.
+    pub(crate) shots: Vec<screenshot::PendingShot>,
+    /// Where screenshots go; `None`: ~/Pictures/Screenshots.
+    pub(crate) shots_dir: Option<std::path::PathBuf>,
     /// A layer surface (say a notification) that took the keyboard when clicked.
     pub(crate) layer_focus: Option<WlSurface>,
     /// The half-ring launcher, while open.
@@ -368,6 +373,8 @@ impl MeniscusState {
             relative_pointer_state:
                 smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(&dh),
             copies: Vec::new(),
+            shots: Vec::new(),
+            shots_dir: None,
             x_display: None,
             locale: Vec::new(),
             helpers: Vec::new(),
