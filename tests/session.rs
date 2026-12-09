@@ -509,13 +509,40 @@ fn the_flash_is_brief_and_not_in_the_picture() {
     let snap = eventually(&meniscus, |s| s.clipboard_png.is_some());
     assert!(snap.clipboard_png.is_some(), "the shot was taken");
     assert!(snap.animating, "the flash is showing");
-    meniscus.set_clock(10_000 + 300);
-    assert!(!meniscus.snapshot().animating, "the flash is over");
+    // A second shot while the flash is live: the flash is not in it.
+    meniscus.set_clock(10_050);
+    assert!(meniscus.snapshot().animating, "the flash is still showing");
+    tap(&meniscus, KEY_SYSRQ);
+    eventually(&meniscus, |_| pngs(&dir).len() >= 2);
     let files = pngs(&dir);
-    assert_eq!(files.len(), 1, "{files:?}");
-    let (w, h, px) = decode(&files[0]);
+    assert_eq!(files.len(), 2, "{files:?}");
+    let second = files
+        .iter()
+        .max_by_key(|f| std::fs::metadata(f).unwrap().modified().unwrap())
+        .unwrap();
+    let (w, h, px) = decode(second);
     let i = (((h / 2) * w + w / 2) * 4) as usize;
     assert_eq!(&px[i..i + 3], &[0xfb, 0xfb, 0xfa], "no white flash in it");
+    meniscus.set_clock(10_050 + 300);
+    assert!(!meniscus.snapshot().animating, "the flash is over");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Motion off is an accessibility choice: no white flash then.
+#[test]
+fn with_motion_off_a_shot_does_not_flash() {
+    if no_gpu() {
+        return;
+    }
+    let meniscus = Headless::start();
+    meniscus.set_motion(false);
+    let dir = shots_dir("no-flash");
+    meniscus.set_shots_dir(dir.clone());
+    meniscus.set_clock(10_000);
+    tap(&meniscus, KEY_SYSRQ);
+    let snap = eventually(&meniscus, |s| s.clipboard_png.is_some());
+    assert!(snap.clipboard_png.is_some(), "the shot was taken");
+    assert!(!snap.animating, "no flash");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

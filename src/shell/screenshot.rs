@@ -179,11 +179,14 @@ impl MeniscusState {
                     Some(png),
                 );
                 self.spawn(&notice(&path));
-                self.flash = Some(Flash {
-                    target,
-                    start: self.motion_now(),
-                });
-                self.needs_redraw = true;
+                // Motion off (an accessibility choice) means no flash.
+                if self.motion_enabled {
+                    self.flash = Some(Flash {
+                        target,
+                        start: self.motion_now(),
+                    });
+                    self.needs_redraw = true;
+                }
             }
             Err(reason) => self.shot_failed(&reason),
         }
