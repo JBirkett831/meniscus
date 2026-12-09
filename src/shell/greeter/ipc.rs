@@ -21,20 +21,55 @@ fn wipe(buf: &mut [u8]) {
     std::hint::black_box(&*buf);
 }
 
+/// Vec writer that refuses to grow past its capacity, so it can never
+/// reallocate (and leave an unwiped copy behind).
+struct Capped<'a>(&'a mut Vec<u8>);
+
+impl Write for Capped<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.len() + buf.len() > self.0.capacity() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "request too long",
+            ));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn write_message<W: Write>(w: &mut W, req: &Request) -> io::Result<()> {
-    let mut json = serde_json::to_vec(req).map_err(io::Error::other)?;
-    let result = u32::try_from(json.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "request too long"))
-        .and_then(|len| {
-            let mut msg = Vec::with_capacity(4 + json.len());
-            msg.extend_from_slice(&len.to_ne_bytes());
-            msg.extend_from_slice(&json);
-            let sent = w.write_all(&msg).and_then(|()| w.flush());
-            wipe(&mut msg);
-            sent
+    // One buffer, big enough that serialising never reallocates (a realloc
+    // would leave an unwiped copy of the password behind).
+    let mut msg = Vec::with_capacity(MAX_LEN + 4);
+    msg.extend_from_slice(&[0; 4]);
+    let result = serde_json::to_writer(Capped(&mut msg), req)
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let len = u32::try_from(msg.len() - 4)
+                .ok()
+                .filter(|&n| n as usize <= MAX_LEN)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "request too long"))?;
+            msg[..4].copy_from_slice(&len.to_ne_bytes());
+            w.write_all(&msg)?;
+            w.flush()
         });
-    wipe(&mut json);
+    wipe(&mut msg);
     result
+}
+
+/// Zero the typed password inside a request once it has been sent. Returns
+/// the zeroed bytes' length (the buffer is then dropped).
+fn wipe_request(req: Request) -> usize {
+    if let Request::PostAuthMessageResponse { response: Some(s) } = req {
+        let mut bytes = s.into_bytes();
+        wipe(&mut bytes);
+        return bytes.iter().filter(|&&b| b == 0).count();
+    }
+    0
 }
 
 pub fn read_message<R: Read>(r: &mut R) -> io::Result<Response> {
@@ -90,7 +125,9 @@ pub fn spawn_worker(path: PathBuf, replies: LoopSender<Reply>) -> mpsc::Sender<R
                 }
             };
             while let Ok(req) = rx.recv() {
-                match client.request(&req) {
+                let result = client.request(&req);
+                wipe_request(req);
+                match result {
                     Ok(resp) => {
                         if replies.send(Reply::Response(resp)).is_err() {
                             return;
@@ -195,6 +232,25 @@ mod tests {
         cut.extend_from_slice(b"{\"ty");
         let e = read_message(&mut cut.as_slice()).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn wiping_a_request_zeroes_the_password() {
+        let req = Request::PostAuthMessageResponse {
+            response: Some("pä ss".into()),
+        };
+        assert_eq!(wipe_request(req), "pä ss".len());
+        assert_eq!(wipe_request(Request::CancelSession), 0);
+    }
+
+    #[test]
+    fn an_oversized_request_is_refused_without_growing() {
+        let req = Request::PostAuthMessageResponse {
+            response: Some("x".repeat(MAX_LEN + 10)),
+        };
+        let mut out = Vec::new();
+        assert!(write_message(&mut out, &req).is_err());
+        assert!(out.is_empty());
     }
 
     #[test]
