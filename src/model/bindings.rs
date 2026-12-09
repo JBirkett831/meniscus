@@ -330,9 +330,6 @@ impl Bindings {
         // With Shift held, xkb reports capital letters; compare in lower case.
         let key = match keysym {
             0x41..=0x5a => keysym + 0x20,
-            // Shift+3 and Shift+4 report # and $ on a US keyboard.
-            0x23 => keysym::THREE,
-            0x24 => keysym::FOUR,
             k => k,
         };
         SHORTCUTS
@@ -494,11 +491,6 @@ mod tests {
         assert_eq!(
             b.action(SUPER_SHIFT, keysym::FOUR),
             Some(Action::Screenshot(Shot::Drop))
-        );
-        // Shift turns 3 and 4 into # and $ on a US keyboard.
-        assert_eq!(
-            b.action(SUPER_SHIFT, 0x23),
-            Some(Action::Screenshot(Shot::Screen))
         );
         assert_eq!(b.action(SUPER, keysym::THREE), None, "needs Shift");
         let list = b.list();

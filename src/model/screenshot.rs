@@ -310,8 +310,14 @@ mod tests {
             ]
         );
         assert_eq!(
-            failure_notice("No room on the disk")[3],
-            "Screenshot failed"
+            failure_notice("No room on the disk"),
+            [
+                "notify-send",
+                "--app-name=Screenshots",
+                "--icon=dialog-error",
+                "Screenshot failed",
+                "No room on the disk"
+            ]
         );
     }
 }
