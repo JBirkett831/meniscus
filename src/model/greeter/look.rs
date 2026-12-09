@@ -33,6 +33,8 @@ const SHAKE_MS: f64 = 450.0;
 const SHAKE_PX: f64 = 14.0;
 const RIPPLE_PX: f64 = 120.0;
 const MAX_BEADS: usize = 16;
+/// Beads of a password being checked are dimmer than ones being typed.
+const SENT_ALPHA: f32 = 0.35;
 const POWER: [PowerAction; 3] = [
     PowerAction::Sleep,
     PowerAction::Restart,
@@ -186,13 +188,18 @@ pub fn scene(g: &Greeter, page: Size, now: u64) -> Vec<Shape> {
     {
         text(shown, 18.0, 0.1, field, false);
     }
-    let n = g.flow.typed_len().min(MAX_BEADS);
+    // While greetd checks, what was sent stays as dimmed beads.
+    let (n, alpha) = match g.flow.sent_len() {
+        0 => (g.flow.typed_len(), rest_alpha),
+        sent => (sent, rest_alpha * SENT_ALPHA),
+    };
+    let n = n.min(MAX_BEADS);
     if g.flow.shown_text().is_none() {
         for i in 0..n {
             out.push(Shape::Bead {
                 at: Point::new(c.x + (i as f64 - (n as f64 - 1.0) / 2.0) * 14.0, field.y),
                 size: 0.8,
-                alpha: rest_alpha,
+                alpha,
             });
         }
     }
@@ -418,6 +425,42 @@ mod tests {
             .filter(|(p, _)| (p.y - 588.0).abs() < 1.0)
             .count();
         assert_eq!(n, 16);
+    }
+
+    #[test]
+    fn beads_stay_dimmed_while_the_password_is_checked() {
+        let field = |s: &[Shape]| -> Vec<(Point, f32)> {
+            s.iter()
+                .filter_map(|x| match x {
+                    Shape::Bead { at, alpha, .. } if (at.y - 588.0).abs() < 1.0 => {
+                        Some((*at, *alpha))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut g = greeter(1);
+        for c in "hunter2".chars() {
+            g.key(Key::Char(c), 0);
+        }
+        let typed = field(&scene(&g, PAGE, 0));
+        assert!(typed.iter().all(|(_, a)| *a == 1.0));
+        g.key(Key::Enter, 0);
+        assert_eq!(g.flow.phase, Phase::Checking);
+        let checking = field(&scene(&g, PAGE, 0));
+        assert_eq!(checking.len(), 7);
+        assert!(checking.iter().all(|(_, a)| *a == SENT_ALPHA));
+        let at = |v: &[(Point, f32)]| v.iter().map(|(p, _)| *p).collect::<Vec<_>>();
+        assert_eq!(at(&checking), at(&typed));
+        // a wrong password takes them away
+        g.reply(
+            Response::Error {
+                error_type: ErrorType::AuthError,
+                description: String::new(),
+            },
+            0,
+        );
+        assert!(field(&scene(&g, PAGE, 0)).is_empty());
     }
 
     #[test]

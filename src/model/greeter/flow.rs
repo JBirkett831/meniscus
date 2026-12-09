@@ -43,6 +43,9 @@ pub struct Flow {
     pub note: Option<String>,
     typed: String,
     first_answer: Option<String>,
+    /// How many characters the last Enter sent (never the characters), so
+    /// the screen can show them while greetd checks.
+    sent_len: usize,
     open: bool,
     awaiting: VecDeque<Sent>,
 }
@@ -58,6 +61,7 @@ impl std::fmt::Debug for Flow {
                 &format_args!("<hidden, {} chars>", self.typed_len()),
             )
             .field("first_answer", &self.first_answer.is_some())
+            .field("sent_len", &self.sent_len)
             .field("open", &self.open)
             .field("awaiting", &self.awaiting)
             .finish()
@@ -89,6 +93,7 @@ impl Flow {
             note: None,
             typed: String::new(),
             first_answer: None,
+            sent_len: 0,
             open: false,
             awaiting: VecDeque::new(),
         }
@@ -96,6 +101,15 @@ impl Flow {
 
     pub fn typed_len(&self) -> usize {
         self.typed.chars().count()
+    }
+
+    /// The characters sent by the last Enter, while greetd checks them or
+    /// the session starts; 0 otherwise.
+    pub fn sent_len(&self) -> usize {
+        match self.phase {
+            Phase::Checking | Phase::Starting => self.sent_len,
+            _ => 0,
+        }
     }
 
     /// Only a visible prompt shows what is typed; passwords never do.
@@ -123,6 +137,7 @@ impl Flow {
         }
         wipe(&mut self.typed);
         wipe_opt(&mut self.first_answer);
+        self.sent_len = 0;
         self.note = None;
         self.phase = Phase::Typing;
         if self.open {
@@ -165,6 +180,7 @@ impl Flow {
                 if self.open {
                     fx.push(self.send(Request::CancelSession, Sent::Cancel));
                 }
+                self.sent_len = self.typed_len();
                 self.first_answer = Some(std::mem::take(&mut self.typed));
                 self.note = None;
                 self.open = true;
@@ -178,6 +194,7 @@ impl Flow {
                 fx
             }
             Phase::Prompt { .. } => {
+                self.sent_len = self.typed_len();
                 let answer = std::mem::take(&mut self.typed);
                 self.phase = Phase::Checking;
                 vec![self.send(
@@ -202,6 +219,7 @@ impl Flow {
         match r {
             Response::Success if sent == Sent::Start => {
                 self.phase = Phase::Started;
+                self.sent_len = 0;
                 self.open = false;
                 vec![
                     Effect::Started,
@@ -222,6 +240,7 @@ impl Flow {
                 self.open = false;
                 wipe(&mut self.typed);
                 wipe_opt(&mut self.first_answer);
+                self.sent_len = 0;
                 self.note = Some(if sent == Sent::Start {
                     format!("Couldn't start {}", session.name)
                 } else if error_type == ErrorType::AuthError {
@@ -255,6 +274,7 @@ impl Flow {
                             Sent::Answer,
                         )]
                     } else {
+                        self.sent_len = 0;
                         self.phase = Phase::Prompt {
                             echo: auth_message_type == AuthMessageType::Visible,
                             text: auth_message,
@@ -350,6 +370,36 @@ mod tests {
         assert!(!format!("{g:?}").contains("hunter2"));
         g.key(Key::Enter, 0);
         assert!(!format!("{g:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_sent_length_lasts_while_checking_and_starting() {
+        let mut f = Flow::new();
+        type_str(&mut f, "hunter2");
+        assert_eq!(f.sent_len(), 0);
+        f.key(Key::Enter, "safyre");
+        assert_eq!((f.typed_len(), f.sent_len()), (0, 7));
+        f.reply(secret("Password:"), &session());
+        assert_eq!(f.sent_len(), 7);
+        f.reply(Response::Success, &session());
+        assert_eq!((f.phase.clone(), f.sent_len()), (Phase::Starting, 7));
+        f.reply(Response::Success, &session());
+        assert_eq!(f.sent_len(), 0);
+        // a wrong password and a new prompt both clear it
+        let mut f = Flow::new();
+        type_str(&mut f, "bad");
+        f.key(Key::Enter, "safyre");
+        f.reply(auth_error(), &session());
+        assert_eq!(f.sent_len(), 0);
+        type_str(&mut f, "pw");
+        f.key(Key::Enter, "safyre");
+        f.reply(Response::Success, &session()); // to the cancel
+        f.reply(secret("Password:"), &session());
+        f.reply(secret("New password:"), &session());
+        assert_eq!(f.sent_len(), 0);
+        type_str(&mut f, "abcd");
+        f.key(Key::Enter, "safyre");
+        assert_eq!(f.sent_len(), 4);
     }
 
     #[test]
