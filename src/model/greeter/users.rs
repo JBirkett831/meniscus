@@ -56,6 +56,27 @@ pub fn parse_passwd(passwd: &str, range: (u32, u32)) -> Vec<User> {
     users
 }
 
+/// The account with `uid`, whatever its range or shell (the lock screen's
+/// user is whoever is logged in).
+pub fn user_with_uid(passwd: &str, uid: u32) -> Option<User> {
+    parse_passwd(passwd, (uid, uid))
+        .into_iter()
+        .next()
+        .or_else(|| {
+            // A nologin shell still locks: only the shell check differs.
+            let line = passwd.lines().find(|l| {
+                let f: Vec<&str> = l.split(':').collect();
+                f.len() >= 7 && f[2].parse() == Ok(uid)
+            })?;
+            let f: Vec<&str> = line.split(':').collect();
+            Some(User {
+                name: f[0].to_string(),
+                display: f[0].to_string(),
+                uid,
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +117,19 @@ mod tests {
             login_range("# UID_MIN 5\nUID_MIN\t200\n#UID_MAX 9\nGID_MIN 7\n"),
             (200, 60000)
         );
+    }
+
+    #[test]
+    fn the_locking_user_is_found_by_uid() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n\
+                      safyre:x:1000:1000:Safyre Owner,,,:/home/safyre:/bin/bash\n\
+                      odd:x:70000:70000::/home/odd:/sbin/nologin\n";
+        let me = user_with_uid(passwd, 1000).unwrap();
+        assert_eq!(
+            (me.name.as_str(), me.display.as_str()),
+            ("safyre", "Safyre Owner")
+        );
+        assert_eq!(user_with_uid(passwd, 70000).unwrap().name, "odd");
+        assert!(user_with_uid(passwd, 4242).is_none());
     }
 }

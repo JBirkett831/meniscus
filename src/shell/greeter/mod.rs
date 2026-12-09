@@ -6,6 +6,8 @@
 
 mod draw;
 pub mod ipc;
+pub mod lock;
+pub mod pam;
 
 use std::{
     fs::File,
@@ -102,6 +104,11 @@ pub struct GreeterMode {
     /// in any way the pipe closes, `cat` ends and the lock goes with it.
     pub(crate) inhibit: Option<Child>,
     result: Option<Result<(), String>>,
+    /// Event sources to remove when the lock screen goes (none for the
+    /// login screen, which lasts as long as meniscus).
+    pub(crate) sources: Vec<smithay::reexports::calloop::RegistrationToken>,
+    /// Lock requests answered once the lock screen is on screen.
+    pub(crate) lock_waiting: Vec<std::os::unix::net::UnixStream>,
 }
 
 impl Drop for GreeterMode {
@@ -315,6 +322,8 @@ impl MeniscusState {
             hardware: o.hardware,
             inhibit: o.hardware.then(start_inhibit).flatten(),
             result: None,
+            sources: Vec::new(),
+            lock_waiting: Vec::new(),
         });
         self.watch_settings_at(o.paths.config.clone());
         let wallpaper = self.greeter_wallpaper(self.settings.look.wallpaper.as_deref());
@@ -338,6 +347,7 @@ impl MeniscusState {
         if let Some(g) = self.greeter.as_mut() {
             g.frame_shown = true;
         }
+        self.lock_shown();
         self.greeter_maybe_ready();
     }
 
@@ -355,6 +365,10 @@ impl MeniscusState {
         let Some(g) = self.greeter.as_mut() else {
             return;
         };
+        if g.greeter.locking {
+            self.lock_fail(why);
+            return;
+        }
         if g.result.is_none() {
             tracing::error!(why, "the login screen can't be shown");
             g.result = Some(Err(why.to_string()));
@@ -458,6 +472,9 @@ impl MeniscusState {
                 let fx = g.greeter.reply(r, now);
                 self.greeter_effects(fx);
             }
+            ipc::Reply::Failed(err) if g.greeter.locking => {
+                self.lock_fail(&format!("the password check stopped: {err}"));
+            }
             ipc::Reply::Failed(err) => {
                 tracing::error!(%err, "greetd went away");
                 g.result = Some(Err("The login service isn't answering".into()));
@@ -483,6 +500,9 @@ impl MeniscusState {
                     None => wipe(req),
                 },
                 Effect::Wrong => {}
+                Effect::Started if g.greeter.locking => {
+                    tracing::info!("right password: unlocking");
+                }
                 Effect::Started => {
                     let saved = g.greeter.remembered(&g.remembered);
                     if let Err(err) = save_atomically(&g.state_path, &memory::state_text(&saved)) {
@@ -497,6 +517,17 @@ impl MeniscusState {
                         run_power(a);
                     } else {
                         tracing::info!(?a, command = ?power_command(a), "power bead (not run here)");
+                    }
+                }
+                Effect::Exit { after_ms, .. } if g.greeter.locking => {
+                    // Let the drop swell and fade, then show the session.
+                    let timer = Timer::from_duration(Duration::from_millis(after_ms));
+                    let inserted = self.loop_handle.insert_source(timer, |_, _, state| {
+                        state.end_lock();
+                        TimeoutAction::Drop
+                    });
+                    if inserted.is_err() {
+                        self.end_lock();
                     }
                 }
                 Effect::Exit { after_ms, code } => {

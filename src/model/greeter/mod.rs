@@ -77,6 +77,9 @@ pub struct Greeter {
     pub armed: Option<(PowerAction, u64)>,
     pub hover: Option<Target>,
     pub clock: Clock,
+    /// The lock screen, not the login screen: one user, no session row,
+    /// and logging in unlocks.
+    pub locking: bool,
     /// user -> session id, as remembered plus changes made here.
     memory: BTreeMap<String, String>,
 }
@@ -110,9 +113,25 @@ impl Greeter {
                 date: String::new(),
             },
             memory: remembered.sessions.clone(),
+            locking: false,
         };
         g.session = g.session_for(user);
         Some(g)
+    }
+
+    /// The lock screen for `user`: the login screen's look and password
+    /// conversation, with nothing to choose but the power beads.
+    pub fn for_lock(user: User) -> Greeter {
+        let unlock = Session {
+            id: "unlock".into(),
+            name: "Unlock".into(),
+            argv: vec!["unlock".into()],
+            desktop_names: String::new(),
+        };
+        let mut g = Greeter::new(vec![user], vec![unlock], &Remembered::default())
+            .expect("one user and one session");
+        g.locking = true;
+        g
     }
 
     /// The remembered session for a user, else `safyre`, else the first.
@@ -141,7 +160,7 @@ impl Greeter {
                 };
                 self.choose(Target::User(to), now)
             }
-            Key::Tab if editing => {
+            Key::Tab if editing && !self.locking => {
                 let to = (self.session + 1) % self.sessions.len();
                 self.choose(Target::Session(to), now)
             }
@@ -371,6 +390,17 @@ mod tests {
         };
         let g = greeter(&r);
         assert_eq!((g.user, g.session), (0, 0));
+    }
+
+    #[test]
+    fn the_lock_screen_has_one_user_and_ignores_tab() {
+        let mut g = Greeter::for_lock(user("safyre"));
+        assert!(g.locking);
+        assert_eq!(g.users.len(), 1);
+        g.key(Key::Char('a'), 0);
+        assert!(g.key(Key::Tab, 0).is_empty());
+        assert_eq!(g.flow.typed_len(), 1, "tab is not a session change");
+        assert!(g.choose(Target::Session(0), 0).is_empty());
     }
 
     #[test]

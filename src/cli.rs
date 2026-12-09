@@ -33,6 +33,8 @@ pub struct Args {
     pub session: bool,
     /// Print the shortcuts (`keys<TAB>what it does`) and stop.
     pub list_bindings: bool,
+    /// Ask the running meniscus to lock the screen, and wait until it has.
+    pub lock: bool,
     /// Be the login screen, run by greetd (see `shell::greeter`).
     pub greeter: bool,
     /// Greeter only: write `ready` and `started` lines to this file (a FIFO
@@ -52,6 +54,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut at = 300;
     let mut session = false;
     let mut list_bindings = false;
+    let mut lock = false;
     let mut greeter = false;
     let mut ready = None;
     let mut iter = args.into_iter();
@@ -79,6 +82,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             }
             "--session" => session = true,
             "--list-bindings" => list_bindings = true,
+            "--lock" => lock = true,
             "--greeter" => greeter = true,
             "--ready" => ready = Some(iter.next().ok_or("--ready needs a path")?),
             "--at" => {
@@ -133,6 +137,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         at,
         session,
         list_bindings,
+        lock,
         greeter,
         ready,
     })
@@ -142,6 +147,7 @@ pub fn usage() -> String {
     "usage: meniscus [--backend winit|tty] [--session] [[--] <command to start>]\n       \
      meniscus [--backend tty|winit|offscreen] --greeter [--ready PATH]\n       \
      meniscus --list-bindings\n       \
+     meniscus --lock\n       \
      meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES] [--at MS]\n       \
      meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
         .into()
@@ -195,6 +201,7 @@ mod tests {
     #[test]
     fn list_bindings_is_a_flag() {
         assert!(p(&["--list-bindings"]).unwrap().list_bindings);
+        assert!(p(&["--lock"]).unwrap().lock);
         assert!(!p(&[]).unwrap().list_bindings);
     }
 

@@ -8,7 +8,9 @@
 //!   now; no screen at all in tests; offscreen PNGs for checking the look).
 //!
 //! `unsafe` is denied everywhere. The only exceptions are Smithay's GPU setup
-//! calls in `backend/`, each marked `#[allow(unsafe_code)]` with a SAFETY note.
+//! calls in `backend/`, each marked `#[allow(unsafe_code)]` with a SAFETY note,
+//! one slice in `shell/screencopy.rs`, and the lock screen's PAM calls in
+//! `shell/greeter/pam.rs`.
 
 #![deny(unsafe_code)]
 

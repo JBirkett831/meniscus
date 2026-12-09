@@ -51,10 +51,6 @@ pub const PORTALS: &[&str] = &[
 /// fall back to their own file dialogs.
 pub const SESSION_UNIT: &str = "meniscus-session.service";
 
-/// How the screen locks: black, Safyre-style, with the password ring always
-/// showing (a plain black lock screen looks like a crash).
-const LOCK: &str = "swaylock -f -c 000000 --indicator-idle-visible -F";
-
 /// Safyre's mako config, if installed.
 pub const MAKO_CONFIG: &str = "/usr/share/safyre/mako/config";
 
@@ -156,9 +152,11 @@ pub fn plan(
 /// `sleep_after` s without input (0 = never), and always lock before
 /// sleeping.
 pub fn swayidle(power: crate::model::settings::Power) -> Vec<String> {
+    // meniscus's own lock screen (the login screen's look), else swaylock.
+    let lock = super::greeter::lock::lock_command();
     let mut argv = vec!["swayidle".to_string(), "-w".to_string()];
     if power.lock_after > 0 {
-        argv.extend(["timeout".into(), power.lock_after.to_string(), LOCK.into()]);
+        argv.extend(["timeout".into(), power.lock_after.to_string(), lock.clone()]);
     }
     if power.sleep_after > 0 {
         argv.extend([
@@ -167,7 +165,8 @@ pub fn swayidle(power: crate::model::settings::Power) -> Vec<String> {
             "systemctl suspend".into(),
         ]);
     }
-    argv.extend(["before-sleep".into(), LOCK.into()]);
+    // `loginctl lock-session` locks too.
+    argv.extend(["before-sleep".into(), lock.clone(), "lock".into(), lock]);
     argv
 }
 
@@ -250,6 +249,7 @@ impl MeniscusState {
         let Some(socket) = self.socket_name.clone() else {
             return;
         };
+        self.serve_lock_socket();
         let x = free_x_display(Path::new("/tmp"));
         let user_mako = user_mako_config();
         let (mako, create) = mako_config(
@@ -493,23 +493,36 @@ mod tests {
     #[test]
     fn idle_locks_and_sleeps_after_the_settings_times() {
         use crate::model::settings::{Power, Settings};
+        let lock = crate::shell::greeter::lock::lock_command();
+        let lock = lock.as_str();
         let default = swayidle(Settings::default().power);
         assert_eq!(default[..4], ["swayidle", "-w", "timeout", "600"]);
-        assert_eq!(default[4], LOCK);
-        assert_eq!(default[5..], ["before-sleep", LOCK]);
+        assert_eq!(default[4], lock);
+        assert_eq!(default[5..], ["before-sleep", lock, "lock", lock]);
         let both = swayidle(Power {
             lock_after: 120,
             sleep_after: 900,
         });
         assert_eq!(
             both[5..],
-            ["timeout", "900", "systemctl suspend", "before-sleep", LOCK]
+            [
+                "timeout",
+                "900",
+                "systemctl suspend",
+                "before-sleep",
+                lock,
+                "lock",
+                lock
+            ]
         );
         let never = swayidle(Power {
             lock_after: 0,
             sleep_after: 0,
         });
-        assert_eq!(never, ["swayidle", "-w", "before-sleep", LOCK]);
+        assert_eq!(
+            never,
+            ["swayidle", "-w", "before-sleep", lock, "lock", lock]
+        );
     }
 
     #[test]

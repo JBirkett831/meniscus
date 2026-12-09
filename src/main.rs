@@ -22,6 +22,14 @@ fn main() {
         return;
     }
 
+    if args.lock {
+        if let Err(why) = meniscus::shell::greeter::lock::request_lock() {
+            eprintln!("meniscus --lock: {why}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // Log level comes from RUST_LOG, e.g. RUST_LOG=debug. Default: info.
     // On the real screen the console can't show logs, so they go to a file.
     // On the real screen also keep libseat's own messages: they say why the

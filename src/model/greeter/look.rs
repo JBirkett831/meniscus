@@ -84,7 +84,9 @@ fn targets(g: &Greeter) -> Vec<Target> {
     if g.users.len() >= 2 {
         v.extend((0..g.users.len()).map(Target::User));
     }
-    v.extend((0..g.sessions.len()).map(Target::Session));
+    if !g.locking {
+        v.extend((0..g.sessions.len()).map(Target::Session));
+    }
     v.extend(POWER.iter().map(|a| Target::Power(*a)));
     v
 }
@@ -244,39 +246,42 @@ pub fn scene(g: &Greeter, page: Size, now: u64) -> Vec<Shape> {
             );
         }
     }
-    for i in 0..g.sessions.len() {
-        bead(
-            &mut out,
-            Target::Session(i),
-            if i == g.session { 1.4 } else { 1.0 },
-        );
-    }
-    let row_end = target_point(g, Target::Session(g.sessions.len() - 1), page);
-    let chosen = &g.sessions[g.session].name;
-    name(
-        &mut out,
-        chosen,
-        14.0,
-        0.35,
-        Point::new(
-            row_end.x + 20.0 + chosen.chars().count() as f64 * 7.0 / 2.0,
-            row_end.y,
-        ),
-        false,
-    );
-    if let Some(Target::Session(i)) = g.hover
-        && i != g.session
-        && let Some(s) = g.sessions.get(i)
-    {
-        let p = target_point(g, Target::Session(i), page);
+    // The lock screen has nothing to choose but the power beads.
+    if !g.locking {
+        for i in 0..g.sessions.len() {
+            bead(
+                &mut out,
+                Target::Session(i),
+                if i == g.session { 1.4 } else { 1.0 },
+            );
+        }
+        let row_end = target_point(g, Target::Session(g.sessions.len() - 1), page);
+        let chosen = &g.sessions[g.session].name;
         name(
             &mut out,
-            &s.name,
+            chosen,
             14.0,
             0.35,
-            Point::new(p.x, p.y - 24.0),
-            true,
+            Point::new(
+                row_end.x + 20.0 + chosen.chars().count() as f64 * 7.0 / 2.0,
+                row_end.y,
+            ),
+            false,
         );
+        if let Some(Target::Session(i)) = g.hover
+            && i != g.session
+            && let Some(s) = g.sessions.get(i)
+        {
+            let p = target_point(g, Target::Session(i), page);
+            name(
+                &mut out,
+                &s.name,
+                14.0,
+                0.35,
+                Point::new(p.x, p.y - 24.0),
+                true,
+            );
+        }
     }
     let armed = g
         .armed
@@ -395,6 +400,16 @@ mod tests {
         assert!(text(&s, "Wednesday 9 December").unwrap().0.y < top);
         assert_eq!(beads(&s).len(), 5, "only the session row and power row");
         assert!(beads(&s).iter().all(|(p, _)| p.y == 1044.0));
+    }
+
+    #[test]
+    fn the_lock_screen_shows_no_session_row() {
+        let u = user("safyre", "Safyre");
+        let g = Greeter::for_lock(u);
+        let s = scene(&g, PAGE, 0);
+        assert_eq!(beads(&s).len(), 3, "only the power row");
+        assert!(text(&s, "Unlock").is_none());
+        assert!(text(&s, "Safyre").is_some(), "the name above the drop");
     }
 
     #[test]

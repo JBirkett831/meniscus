@@ -17,12 +17,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fontdue = "0.9.5"
 drm-ffi = "0.9"
-rustix = { version = "1", features = ["net"] }
+rustix = { version = "1", features = ["net", "process"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jiff = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+libloading = "0.8"
+libc = "0.2"
 
 [dev-dependencies]
 wayland-client = "0.31"
