@@ -34,6 +34,7 @@ use crate::{
     shell::{
         MeniscusState,
         drops::{BACKDROP_DENSITY, Backdrop, DropShaders, MeniscusElement},
+        greeter::{self, GreeterOptions, GreeterPaths},
         render::PAGE,
     },
 };
@@ -525,11 +526,79 @@ pub fn write_png(
     Ok(())
 }
 
+/// Type `keys` on the login screen: `\n` (a newline, or a backslash and
+/// `n` as a shell's "\n" gives it) is Enter.
+fn greeter_keys(state: &mut MeniscusState, keys: &str) {
+    use crate::model::greeter::flow::Key;
+    let mut chars = keys.chars().peekable();
+    while let Some(c) = chars.next() {
+        let key = match c {
+            '\n' => Key::Enter,
+            '\\' if chars.peek() == Some(&'n') => {
+                chars.next();
+                Key::Enter
+            }
+            c => Key::Char(c),
+        };
+        state.greeter_key(key);
+    }
+}
+
+/// Draw the login screen once, offscreen: greeter mode started with `o`,
+/// `keys` typed (see `greeter_keys`), on a 1920 x 1080 page at `scale`.
+/// Returns width, height and RGBA bytes (rows top to bottom).
+pub fn render_greeter(
+    o: GreeterOptions,
+    keys: &str,
+    scale: f64,
+) -> Result<(u32, u32, Vec<u8>), Box<dyn std::error::Error>> {
+    let (w, h) = ((1920.0 * scale) as i32, (1080.0 * scale) as i32);
+    let mut renderer = gpu_renderer()?;
+    let mut event_loop = EventLoop::<MeniscusState>::try_new()?;
+    let mut display = Display::<MeniscusState>::new()?;
+    let mut state = MeniscusState::new(
+        &mut event_loop,
+        &mut display,
+        Bindings::new(Modifier::Alt),
+        (w, h),
+        false,
+    )?;
+    state.set_output_mode((w, h), scale);
+    state.start_greeter(o)?;
+    greeter_keys(&mut state, keys);
+    // The wallpaper is read on its own thread.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !state.wallpaper.decoded() && Instant::now() < deadline {
+        event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
+    }
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
+    let elements = state.render_elements(&mut renderer, scale);
+    let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
+    let mut fb = renderer.bind(&mut texture)?;
+    let colour = state.page_colour();
+    let result = damage.render_output(&mut renderer, &mut fb, 0, &elements, colour)?;
+    result.sync.wait()?;
+    let mapping =
+        renderer.copy_framebuffer(&fb, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
+    let pixels = renderer.map_texture(&mapping)?.to_vec();
+    state.stop_greeter();
+    Ok((w as u32, h as u32, pixels))
+}
+
 /// Run meniscus for real but without a window: apps can connect (and
 /// `args.startup` is started), everything is drawn offscreen, and after
 /// `args.shot_after` seconds the page is saved to `args.out` and meniscus
 /// stops. This is how to look at real apps in drops without a screen.
+///
+/// With `--greeter` it is the login screen instead (no apps, no settings of
+/// the user's), talking to the greetd at `$GREETD_SOCK`; for screenshots,
+/// `MENISCUS_GREETER_KEYS` is typed on it at the start (see `greeter_keys`).
 pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    let greetd_sock = if args.greeter {
+        Some(greeter::greetd_sock()?)
+    } else {
+        None
+    };
     let scale = args.scale;
     let (w, h) = ((1920.0 * scale) as i32, (1080.0 * scale) as i32);
     let renderer = Rc::new(RefCell::new(gpu_renderer()?));
@@ -540,18 +609,32 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &mut display,
         Bindings::new(Modifier::Alt),
         (w, h),
-        true,
+        greetd_sock.is_none(),
     )?;
     state.set_output_mode((w, h), scale);
-    state.watch_settings();
-    // Apps started here can follow their drops as in a real session, unless
-    // a real session is serving the socket (it is never taken over).
-    let live_socket = crate::shell::motion_socket::default_path()
-        .is_some_and(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
-    if live_socket {
-        tracing::warn!("a session already serves the motion socket: not serving it");
+    if let Some(greetd_sock) = greetd_sock {
+        state.start_greeter(GreeterOptions {
+            paths: GreeterPaths::system(),
+            greetd_sock,
+            ready: args.ready.as_ref().map(Into::into),
+            hardware: false,
+        })?;
+        // No keyboard to wait for here.
+        state.greeter_keyboard_ready();
+        if let Ok(keys) = std::env::var("MENISCUS_GREETER_KEYS") {
+            greeter_keys(&mut state, &keys);
+        }
     } else {
-        state.serve_motion_default();
+        state.watch_settings();
+        // Apps started here can follow their drops as in a real session, unless
+        // a real session is serving the socket (it is never taken over).
+        let live_socket = crate::shell::motion_socket::default_path()
+            .is_some_and(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
+        if live_socket {
+            tracing::warn!("a session already serves the motion socket: not serving it");
+        } else {
+            state.serve_motion_default();
+        }
     }
     // For checking how the hardware backend draws the pointer.
     state.draw_cursor = std::env::var_os("MENISCUS_DRAW_CURSOR").is_some();
@@ -563,7 +646,7 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(name) = &state.socket_name {
         tracing::info!(socket = ?name, "apps can connect with WAYLAND_DISPLAY set to this");
     }
-    if !args.startup.is_empty() {
+    if !args.startup.is_empty() && !args.greeter {
         let _ = state.spawn(&args.startup);
     }
 
@@ -599,6 +682,7 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             let colour = state.page_colour();
             let result = damage.render_output(r, &mut fb, 0, &elements, colour)?;
             result.sync.wait()?;
+            state.greeter_frame_shown();
             if done {
                 let mapping =
                     r.copy_framebuffer(&fb, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)?;
@@ -615,6 +699,13 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             state.send_frames();
             state.dispatch(&mut display);
         }
+    }
+    // The login screen says how it ended when it ended by itself; the
+    // picture being taken is a fine end too.
+    let ended_itself = !state.running;
+    state.stop_greeter();
+    if ended_itself {
+        state.greeter_result()?;
     }
     Ok(())
 }

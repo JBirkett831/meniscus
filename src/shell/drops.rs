@@ -322,6 +322,17 @@ impl DropShaders {
     /// A bead centred on `at`.
     /// A bead centred on `at`, `size` times its usual size (for popping in).
     pub fn bead(&self, at: crate::model::Point, size: f64, scale: f64) -> PixelShaderElement {
+        self.bead_faded(at, size, scale, 1.0)
+    }
+
+    /// `bead`, faded by `alpha` (the login screen's beads fade with it).
+    pub fn bead_faded(
+        &self,
+        at: crate::model::Point,
+        size: f64,
+        scale: f64,
+        alpha: f32,
+    ) -> PixelShaderElement {
         let r = (crate::model::BEAD_SIZE / 2.0 * size).max(0.01);
         let reach = (r * 2.2).ceil();
         let x0 = (at.x - reach).floor();
@@ -335,7 +346,7 @@ impl DropShaders {
                 ((x1 - x0) as i32, (y1 - y0) as i32).into(),
             ),
             None,
-            1.0,
+            alpha,
             vec![
                 Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
                 Uniform::new("centre", ((at.x - x0) as f32, (at.y - y0) as f32)),

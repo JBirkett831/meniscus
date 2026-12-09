@@ -47,6 +47,47 @@ fn physical(
         .to_physical_precise_round(scale)
 }
 
+/// `label` as plain white text with a thin black border all round (like a
+/// bead's name), its left end at `start` (`start.y` mid-line), faded by
+/// `alpha`. Topmost first.
+pub(crate) fn outlined_text(
+    text: &mut super::text::Text,
+    renderer: &mut GlesRenderer,
+    label: &str,
+    size: f64,
+    start: Point,
+    scale: f64,
+    alpha: f32,
+) -> Vec<MeniscusElement> {
+    // White first: the first element is drawn on top.
+    const BORDER: [(f32, f64, f64); 9] = [
+        (1.0, 0.0, 0.0),
+        (0.0, -1.0, -1.0),
+        (0.0, 0.0, -1.0),
+        (0.0, 1.0, -1.0),
+        (0.0, -1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, -1.0, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 1.0, 1.0),
+    ];
+    BORDER
+        .iter()
+        .filter_map(|&(grey, dx, dy)| {
+            text.element_faded(
+                renderer,
+                label,
+                size,
+                grey,
+                (start.x + dx, start.y + dy).into(),
+                scale,
+                alpha,
+            )
+        })
+        .map(MeniscusElement::Text)
+        .collect()
+}
+
 /// What to draw of a monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Show {
@@ -421,6 +462,19 @@ impl MeniscusState {
             return Vec::new();
         };
         let (origin, size) = (monitor.origin, monitor.page.size());
+        // The login screen: on the first monitor, and the wallpaper alone
+        // on the others. No ring, beads, drops or layers.
+        if self.greeter.is_some() {
+            let first = self.desk.monitors().first().is_some_and(|m| m.name == name);
+            if first && let Some(shaders) = &shaders {
+                return self.greeter_elements(renderer, shaders, size, scale);
+            }
+            let mut elements = self.cursor_elements(renderer, scale, origin);
+            if let Some(wallpaper) = self.wallpaper.element(renderer, size) {
+                elements.push(MeniscusElement::Text(wallpaper));
+            }
+            return elements;
+        }
         let first = name == self.output.name();
         let at = |p: Point| Point::new(p.x - origin.x, p.y - origin.y);
         let on = |d: Drop| d.at(at(d.centre));
@@ -563,31 +617,15 @@ impl MeniscusState {
                     .min(size.w - width - BEAD_LABEL_EDGE)
                     .max(BEAD_LABEL_EDGE);
                 let y = p.y - BEAD_SIZE / 2.0 - BEAD_LABEL_GAP;
-                // Plain white text with a thin black border all round
-                // (white first: the first element is drawn on top).
-                const BORDER: [(f32, f64, f64); 9] = [
-                    (1.0, 0.0, 0.0),
-                    (0.0, -1.0, -1.0),
-                    (0.0, 0.0, -1.0),
-                    (0.0, 1.0, -1.0),
-                    (0.0, -1.0, 0.0),
-                    (0.0, 1.0, 0.0),
-                    (0.0, -1.0, 1.0),
-                    (0.0, 0.0, 1.0),
-                    (0.0, 1.0, 1.0),
-                ];
-                for (grey, dx, dy) in BORDER {
-                    if let Some(e) = self.text.element(
-                        renderer,
-                        label,
-                        BEAD_LABEL_SIZE,
-                        grey,
-                        (x + dx, y + dy).into(),
-                        scale,
-                    ) {
-                        elements.push(MeniscusElement::Text(e));
-                    }
-                }
+                elements.extend(outlined_text(
+                    &mut self.text,
+                    renderer,
+                    label,
+                    BEAD_LABEL_SIZE,
+                    Point::new(x, y),
+                    scale,
+                    1.0,
+                ));
             }
             // The Settings bead, always there in the first page's corner
             // (Settings put away is drawn as this bead, not as its own).

@@ -93,6 +93,21 @@ impl Text {
         start: SPoint<f64, Logical>,
         scale: f64,
     ) -> Option<TextureRenderElement<GlesTexture>> {
+        self.element_faded(renderer, text, size, grey, start, scale, 1.0)
+    }
+
+    /// `element`, faded by `alpha`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn element_faded(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        text: &str,
+        size: f64,
+        grey: f32,
+        start: SPoint<f64, Logical>,
+        scale: f64,
+        alpha: f32,
+    ) -> Option<TextureRenderElement<GlesTexture>> {
         if text.is_empty() {
             return None;
         }
@@ -117,7 +132,8 @@ impl Text {
                 .to_physical_precise_round::<f64, i32>(scale)
                 .to_f64(),
             &rendered.buffer,
-            None,
+            // Unfaded exactly as before (no alpha at all).
+            (alpha < 1.0).then_some(alpha),
             // The whole texture (at buffer scale 1, its pixels), shown at
             // its logical size: so it is drawn 1:1 on screen.
             Some(smithay::utils::Rectangle::from_size(

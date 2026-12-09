@@ -28,10 +28,19 @@ use smithay::{
 use crate::{
     cli::Args,
     model::bindings::{Bindings, Modifier},
-    shell::MeniscusState,
+    shell::{
+        MeniscusState,
+        greeter::{self, GreeterOptions, GreeterPaths},
+    },
 };
 
 pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    // Greeter mode (for looking at the login screen): greetd's socket.
+    let greetd_sock = if args.greeter {
+        Some(greeter::greetd_sock()?)
+    } else {
+        None
+    };
     let mut event_loop = EventLoop::<MeniscusState>::try_new()?;
     let mut display = Display::<MeniscusState>::new()?;
 
@@ -51,12 +60,24 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &mut display,
         bindings,
         (physical.w, physical.h),
-        true,
+        greetd_sock.is_none(),
     )?;
     state.set_output_mode((physical.w, physical.h), scale);
-    state.watch_settings();
-    // Only the real session keeps drop memory (tests and screenshots don't).
-    state.use_memory_file(crate::shell::memory::default_path());
+    if let Some(greetd_sock) = greetd_sock {
+        // Never the real thing here: the power beads only say what they'd do.
+        state.start_greeter(GreeterOptions {
+            paths: GreeterPaths::system(),
+            greetd_sock,
+            ready: args.ready.as_ref().map(Into::into),
+            hardware: false,
+        })?;
+        // The host desktop's keyboard is there from the start.
+        state.greeter_keyboard_ready();
+    } else {
+        state.watch_settings();
+        // Only the real session keeps drop memory (tests and screenshots don't).
+        state.use_memory_file(crate::shell::memory::default_path());
+    }
     // The motion socket is the real session's (tty): a nested meniscus
     // leaves it alone.
     enable_dmabuf(&mut state, &display, &backend);
@@ -93,11 +114,11 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             WinitEvent::Focus(true) => {}
         })?;
 
-    if args.session {
+    if args.session && !args.greeter {
         // Nested: never export meniscus into the host desktop's services.
         state.start_session(true);
     }
-    if !args.startup.is_empty() {
+    if !args.startup.is_empty() && !args.greeter {
         let _ = state.spawn(&args.startup);
     }
 
@@ -154,7 +175,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     .map(|r| r.damage.cloned())
             };
             match rendered {
-                Ok(Some(rects)) => backend.submit(Some(&rects))?,
+                Ok(Some(rects)) => {
+                    backend.submit(Some(&rects))?;
+                    state.greeter_frame_shown();
+                }
                 Ok(None) => {}
                 Err(err) => tracing::warn!(?err, "rendering failed"),
             }
@@ -167,6 +191,8 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         state.dispatch(&mut display);
     }
     tracing::info!("meniscus stopped");
+    state.stop_greeter();
+    state.greeter_result()?;
     Ok(())
 }
 

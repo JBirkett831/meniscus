@@ -62,6 +62,11 @@ fn load(path: &str) -> Result<Image, Box<dyn std::error::Error>> {
 }
 
 impl Wallpaper {
+    /// Whether the chosen image (if any) has been read.
+    pub(crate) fn decoded(&self) -> bool {
+        self.path.is_none() || self.pixels.is_some() || self.buffer.is_some()
+    }
+
     /// Show the image at `path` from now on (`None`: no wallpaper). True if
     /// it has to be read: see `MeniscusState::set_wallpaper`.
     fn choose(&mut self, path: Option<&str>) -> bool {

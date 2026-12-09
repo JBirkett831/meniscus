@@ -44,7 +44,7 @@ use smithay::{
     reexports::{
         calloop::EventLoop,
         drm::control::{Device as ControlDevice, ModeFlags, ModeTypeFlags, connector, crtc},
-        input::{Device as InputDevice, Libinput},
+        input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_server::Display,
     },
@@ -143,6 +143,12 @@ fn screen_gpu(seat: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
 }
 
 pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    // Greeter mode: greetd's socket, before taking anything.
+    let greetd_sock = if args.greeter {
+        Some(crate::shell::greeter::greetd_sock()?)
+    } else {
+        None
+    };
     let mut event_loop = EventLoop::<MeniscusState>::try_new()?;
     let mut display = Display::<MeniscusState>::new()?;
 
@@ -271,11 +277,13 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         &mut display,
         Bindings::new(Modifier::Super),
         (w as i32, h as i32),
-        true,
+        greetd_sock.is_none(),
     )?;
     state.draw_cursor = true;
-    state.use_memory_file(crate::shell::memory::default_path());
-    state.serve_motion_default();
+    if greetd_sock.is_none() {
+        state.use_memory_file(crate::shell::memory::default_path());
+        state.serve_motion_default();
+    }
     state.advertise_dmabuf(&display, &renderer.borrow());
     {
         let renderer = renderer.clone();
@@ -293,7 +301,16 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The owner's settings first: they say which monitors to light, and how.
-    state.watch_settings();
+    // The login screen has its own (system) settings instead.
+    match greetd_sock {
+        Some(greetd_sock) => state.start_greeter(crate::shell::greeter::GreeterOptions {
+            paths: crate::shell::greeter::GreeterPaths::system(),
+            greetd_sock,
+            ready: args.ready.as_ref().map(Into::into),
+            hardware: true,
+        })?,
+        None => state.watch_settings(),
+    }
     let mut settings_applied = state.settings_version;
 
     // Every connected monitor, the built-in one first (it is the first
@@ -312,7 +329,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         return Err("could not light up any monitor".into());
     }
     report_outputs(&mut state, &monitors, &screens.borrow());
-    if let Some(path) = crate::shell::settings::outputs_path() {
+    if !args.greeter
+        && let Some(path) = crate::shell::settings::outputs_path()
+    {
         state.publish_outputs_to(path);
     }
     let active = Rc::new(RefCell::new(true));
@@ -379,6 +398,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             .insert_source(input, move |event, _, state| match event {
                 InputEvent::DeviceAdded { mut device } => {
                     configure_device(&mut device, &state.settings);
+                    if device.has_capability(DeviceCapability::Keyboard) {
+                        state.greeter_keyboard_ready();
+                    }
                     devices.borrow_mut().push(device);
                 }
                 InputEvent::DeviceRemoved { device } => {
@@ -388,10 +410,10 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             })?;
     }
 
-    if args.session {
+    if args.session && !args.greeter {
         state.start_session(false);
     }
-    if !args.startup.is_empty() {
+    if !args.startup.is_empty() && !args.greeter {
         let _ = state.spawn(&args.startup);
     }
 
@@ -482,6 +504,7 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 match result {
                     Ok(frame) if !frame.is_empty => match screen.output.queue_frame(()) {
                         Ok(()) => {
+                            state.greeter_frame_shown();
                             if screen.failed_flips > 0 {
                                 tracing::info!(
                                     screen = screen.name,
@@ -550,6 +573,8 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     }
     state.stop_session();
     tracing::info!("meniscus stopped");
+    state.stop_greeter();
+    state.greeter_result()?;
     Ok(())
 }
 

@@ -90,6 +90,36 @@ As a login session, Safyre's "Safyre (meniscus preview)" entry runs
 `meniscus --backend tty --session`, which also starts X11 apps
 (xwayland-satellite), notifications (mako) and idle locking (swayidle).
 
+## Login screen (greeter mode)
+
+`meniscus --greeter` is Safyre's login screen: greetd runs it (through the
+`safyre-greeter` wrapper, as user `greetd`) instead of ReGreet. It draws one
+drop with the user's name, the clock above it and the typed password as
+beads; the session beads sit bottom left and Sleep / Restart / Shut down
+bottom right. It serves no apps and reads only system files: users from
+`/etc/passwd`, sessions from `/usr/share/wayland-sessions`, layout, scale and
+wallpaper from `/etc/safyre/greeter.toml` (the format of `settings.toml`),
+and remembers the last user and session in
+`/var/lib/safyre-greeter/state.toml`. It talks to greetd over
+`$GREETD_SOCK` and tells the wrapper `ready` and then `started` through
+`--ready PATH`. If it fails in any way the wrapper starts ReGreet instead.
+
+To always use ReGreet: `sudo touch /etc/safyre/greeter-use-regreet`
+(remove the file to go back).
+
+To look at it without logging out, against a pretend greetd (the right
+password is `hunter2`; the power beads only log what they would do):
+
+```
+cargo build --release --example fake-greetd
+./target/release/examples/fake-greetd /tmp/greetd.sock &
+GREETD_SOCK=/tmp/greetd.sock ./target/release/meniscus --greeter
+```
+
+Offscreen, for pictures: add `--backend offscreen --shot-after 0.25 --out
+greeter.png`; `MENISCUS_GREETER_KEYS='hunt'` types on it first (`\n` is
+Enter).
+
 ## Checks
 
 ```

@@ -4,6 +4,7 @@
 //! file: `ready` once the first frame is on screen and a keyboard works,
 //! `started` once greetd has started the chosen session.
 
+mod draw;
 pub mod ipc;
 
 use std::{
@@ -62,6 +63,14 @@ impl GreeterPaths {
     }
 }
 
+/// greetd's socket, from `$GREETD_SOCK` (read once, by the backend).
+pub fn greetd_sock() -> Result<PathBuf, String> {
+    std::env::var_os("GREETD_SOCK")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "GREETD_SOCK is not set: --greeter runs under greetd".to_string())
+}
+
 #[derive(Debug, Clone)]
 pub struct GreeterOptions {
     pub paths: GreeterPaths,
@@ -91,6 +100,17 @@ pub struct GreeterMode {
     /// `systemd-inhibit` holding logind's power-key lock (hardware only).
     pub(crate) inhibit: Option<Child>,
     result: Option<Result<(), String>>,
+}
+
+impl Drop for GreeterMode {
+    /// Never leave the power-key lock held behind (meniscus failing after
+    /// starting greeter mode, before `stop_greeter`).
+    fn drop(&mut self) {
+        if let Some(mut child) = self.inhibit.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl GreeterMode {
