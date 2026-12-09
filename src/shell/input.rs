@@ -354,6 +354,8 @@ impl MeniscusState {
             Action::ReopenClosed => self.reopen_closed(),
             Action::OpenSettings => self.open_settings(),
             Action::Quit => self.quit(),
+            // Wired up in the next task.
+            Action::Screenshot(_) => {}
         }
     }
 

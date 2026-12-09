@@ -2,6 +2,8 @@
 //!
 //! Keys are xkb keysym numbers (plain `u32`), so this file needs no Wayland code.
 
+pub use super::screenshot::Shot;
+
 /// The key that starts every meniscus shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
@@ -44,6 +46,8 @@ pub enum Action {
     ReopenClosed,
     /// Open Settings out of the corner bead (or bring it forward).
     OpenSettings,
+    /// Save a picture of the screen, or of the focused drop.
+    Screenshot(Shot),
     Quit,
 }
 
@@ -58,6 +62,10 @@ pub mod keysym {
     pub const V: u32 = 0x0076;
     pub const SPACE: u32 = 0x0020;
     pub const COMMA: u32 = 0x002c;
+    pub const THREE: u32 = 0x0033;
+    pub const FOUR: u32 = 0x0034;
+    pub const PRINT: u32 = 0xff61;
+    pub const SYS_REQ: u32 = 0xff15;
     pub const LEFT: u32 = 0xff51;
     pub const UP: u32 = 0xff52;
     pub const RIGHT: u32 = 0xff53;
@@ -145,6 +153,15 @@ pub fn media_command(keysym: u32) -> Option<&'static [&'static str]> {
         media::PREVIOUS => &["playerctl", "previous"],
         _ => return None,
     })
+}
+
+/// Print (or Sys_Req) takes a screenshot of the screen; Alt+Print, of the
+/// focused drop. Works with no meniscus modifier.
+pub fn screenshot_key(mods: Mods, keysym: u32) -> Option<Shot> {
+    if mods.ctrl || mods.shift || mods.logo || !matches!(keysym, keysym::PRINT | keysym::SYS_REQ) {
+        return None;
+    }
+    Some(if mods.alt { Shot::Drop } else { Shot::Screen })
 }
 
 /// One meniscus shortcut: the meniscus modifier, maybe Shift, and a key.
@@ -253,12 +270,28 @@ const SHORTCUTS: &[Shortcut] = &[
         "Open the last closed app again",
     ),
     shortcut(true, keysym::E, "E", Action::Quit, "Log out"),
+    shortcut(
+        true,
+        keysym::THREE,
+        "3",
+        Action::Screenshot(Shot::Screen),
+        "Take a screenshot of the screen",
+    ),
+    shortcut(
+        true,
+        keysym::FOUR,
+        "4",
+        Action::Screenshot(Shot::Drop),
+        "Take a screenshot of the drop",
+    ),
 ];
 
 /// Keys that work without the meniscus modifier.
 const OTHER_KEYS: &[(&str, &str)] = &[
     ("Ctrl+Alt+F1…F12", "Switch to a text console"),
     ("Power", "Sleep"),
+    ("Print", "Take a screenshot of the screen"),
+    ("Alt+Print", "Take a screenshot of the drop"),
     ("Volume keys", "Change the volume, or mute"),
     ("Brightness keys", "Change the screen brightness"),
     ("Keyboard light keys", "Change the keyboard light"),
@@ -297,6 +330,9 @@ impl Bindings {
         // With Shift held, xkb reports capital letters; compare in lower case.
         let key = match keysym {
             0x41..=0x5a => keysym + 0x20,
+            // Shift+3 and Shift+4 report # and $ on a US keyboard.
+            0x23 => keysym::THREE,
+            0x24 => keysym::FOUR,
             k => k,
         };
         SHORTCUTS
@@ -434,6 +470,47 @@ mod tests {
         shift: false,
         logo: false,
     };
+
+    #[test]
+    fn print_takes_the_screen_and_alt_print_the_drop() {
+        assert_eq!(screenshot_key(NONE, keysym::PRINT), Some(Shot::Screen));
+        assert_eq!(screenshot_key(ALT, keysym::PRINT), Some(Shot::Drop));
+        assert_eq!(screenshot_key(ALT, keysym::SYS_REQ), Some(Shot::Drop));
+        assert_eq!(screenshot_key(SUPER, keysym::PRINT), None);
+        assert_eq!(
+            screenshot_key(Mods { ctrl: true, ..NONE }, keysym::PRINT),
+            None
+        );
+        assert_eq!(screenshot_key(NONE, keysym::Q), None);
+    }
+
+    #[test]
+    fn mac_shortcuts_take_screenshots_too() {
+        let b = Bindings::new(Modifier::Super);
+        assert_eq!(
+            b.action(SUPER_SHIFT, keysym::THREE),
+            Some(Action::Screenshot(Shot::Screen))
+        );
+        assert_eq!(
+            b.action(SUPER_SHIFT, keysym::FOUR),
+            Some(Action::Screenshot(Shot::Drop))
+        );
+        // Shift turns 3 and 4 into # and $ on a US keyboard.
+        assert_eq!(
+            b.action(SUPER_SHIFT, 0x23),
+            Some(Action::Screenshot(Shot::Screen))
+        );
+        assert_eq!(b.action(SUPER, keysym::THREE), None, "needs Shift");
+        let list = b.list();
+        for (keys, what) in [
+            ("Print", "Take a screenshot of the screen"),
+            ("Alt+Print", "Take a screenshot of the drop"),
+            ("Super+Shift+3", "Take a screenshot of the screen"),
+            ("Super+Shift+4", "Take a screenshot of the drop"),
+        ] {
+            assert!(list.iter().any(|(k, w)| k == keys && *w == what), "{keys}");
+        }
+    }
 
     #[test]
     fn alt_bindings() {

@@ -11,6 +11,7 @@ pub mod motion;
 pub mod motion_feed;
 pub mod outputs;
 pub mod ring;
+pub mod screenshot;
 pub mod settings;
 pub mod shape;
 pub mod shape_feed;

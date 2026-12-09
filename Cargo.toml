@@ -21,6 +21,8 @@ rustix = { version = "1", features = ["net"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
+jiff = "0.2"
+
 [dev-dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
