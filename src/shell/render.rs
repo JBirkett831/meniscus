@@ -519,8 +519,20 @@ impl MeniscusState {
                     .min(size.w - width - BEAD_LABEL_EDGE)
                     .max(BEAD_LABEL_EDGE);
                 let y = p.y - BEAD_SIZE / 2.0 - BEAD_LABEL_GAP;
-                // White on a soft dark shadow, readable on any wallpaper.
-                for (grey, dx, dy) in [(1.0, 0.0, 0.0), (0.0, 1.0, 1.0), (0.0, -1.0, 1.0)] {
+                // Plain white text with a thin black border all round
+                // (white first: the first element is drawn on top).
+                const BORDER: [(f32, f64, f64); 9] = [
+                    (1.0, 0.0, 0.0),
+                    (0.0, -1.0, -1.0),
+                    (0.0, 0.0, -1.0),
+                    (0.0, 1.0, -1.0),
+                    (0.0, -1.0, 0.0),
+                    (0.0, 1.0, 0.0),
+                    (0.0, -1.0, 1.0),
+                    (0.0, 0.0, 1.0),
+                    (0.0, 1.0, 1.0),
+                ];
+                for (grey, dx, dy) in BORDER {
                     if let Some(e) = self.text.element(
                         renderer,
                         label,
