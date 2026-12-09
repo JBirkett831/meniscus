@@ -33,6 +33,11 @@ pub struct Args {
     pub session: bool,
     /// Print the shortcuts (`keys<TAB>what it does`) and stop.
     pub list_bindings: bool,
+    /// Be the login screen, run by greetd (see `shell::greeter`).
+    pub greeter: bool,
+    /// Greeter only: write `ready` and `started` lines to this file (a FIFO
+    /// the greeter wrapper reads).
+    pub ready: Option<String>,
 }
 
 /// Parse arguments (without the program name).
@@ -47,6 +52,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut at = 300;
     let mut session = false;
     let mut list_bindings = false;
+    let mut greeter = false;
+    let mut ready = None;
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -72,6 +79,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             }
             "--session" => session = true,
             "--list-bindings" => list_bindings = true,
+            "--greeter" => greeter = true,
+            "--ready" => ready = Some(iter.next().ok_or("--ready needs a path")?),
             "--at" => {
                 at = iter
                     .next()
@@ -104,6 +113,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             other => return Err(format!("unknown argument: {other}\n{}", usage())),
         }
     }
+    if greeter && (session || !startup.is_empty()) {
+        return Err(format!(
+            "--greeter starts no session and no command\n{}",
+            usage()
+        ));
+    }
+    if ready.is_some() && !greeter {
+        return Err(format!("--ready is only for --greeter\n{}", usage()));
+    }
     Ok(Args {
         backend,
         startup,
@@ -115,11 +133,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         at,
         session,
         list_bindings,
+        greeter,
+        ready,
     })
 }
 
 pub fn usage() -> String {
     "usage: meniscus [--backend winit|tty] [--session] [[--] <command to start>]\n       \
+     meniscus [--backend tty|winit|offscreen] --greeter [--ready PATH]\n       \
      meniscus --list-bindings\n       \
      meniscus --backend offscreen [--scene NAME] [--out FILE.png] [--scale N] [--bench FRAMES] [--at MS]\n       \
      meniscus --backend offscreen --shot-after SECONDS [--out FILE.png] [--scale N] [-- <command>]"
@@ -182,6 +203,22 @@ mod tests {
         assert!(p(&["--backend", "drm"]).is_err());
         assert!(p(&["--backend"]).is_err());
         assert!(p(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn greeter_options_parse() {
+        let a = p(&["--greeter", "--ready", "/x"]).unwrap();
+        assert!(a.greeter);
+        assert_eq!(a.ready.as_deref(), Some("/x"));
+        let a = p(&["--backend", "tty", "--greeter"]).unwrap();
+        assert!(a.greeter && a.ready.is_none());
+        assert!(!p(&[]).unwrap().greeter);
+        assert!(p(&["--greeter", "--session"]).is_err());
+        assert!(p(&["--greeter", "kitty"]).is_err());
+        assert!(p(&["--greeter", "--", "kitty"]).is_err());
+        assert!(p(&["--ready", "/x"]).is_err());
+        assert!(p(&["--greeter", "--ready"]).is_err());
+        assert!(usage().contains("--greeter [--ready PATH]"));
     }
 
     #[test]

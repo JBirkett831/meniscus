@@ -253,5 +253,9 @@ impl MeniscusState {
             || !self.ghosts.is_empty()
             || !self.appearing.is_empty()
             || self.flash.is_some()
+            || self
+                .greeter
+                .as_ref()
+                .is_some_and(|g| g.greeter.animating(self.motion_now()))
     }
 }

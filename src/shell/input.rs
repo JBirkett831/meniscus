@@ -72,6 +72,23 @@ enum KeyOutcome {
     Clipboard(Keycode),
     /// Print / Alt+Print.
     Screenshot(crate::model::screenshot::Shot),
+    /// A key for the login screen (`None`: one it ignores).
+    Greeter(Option<crate::model::greeter::flow::Key>),
+}
+
+/// What a key means on the login screen.
+fn login_key(sym: smithay::input::keyboard::Keysym) -> Option<crate::model::greeter::flow::Key> {
+    use crate::model::greeter::flow::Key;
+    use smithay::input::keyboard::keysyms as k;
+    Some(match sym.raw() {
+        k::KEY_Return | k::KEY_KP_Enter => Key::Enter,
+        k::KEY_Escape => Key::Escape,
+        k::KEY_BackSpace => Key::Backspace,
+        k::KEY_Left => Key::Left,
+        k::KEY_Right => Key::Right,
+        k::KEY_Tab => Key::Tab,
+        _ => Key::Char(sym.key_char().filter(|c| !c.is_control())?),
+    })
 }
 
 /// Run a media key's command in the background. It isn't an app, so it
@@ -195,8 +212,11 @@ impl MeniscusState {
                     return FilterResult::Intercept(Some(KeyOutcome::SwitchVt(vt)));
                 }
                 // The power key sleeps, even locked, but only when meniscus
-                // is the session (it then holds logind's power-key lock).
-                if keysym.modified_sym().raw() == POWER_KEY && me.session.is_some() {
+                // is the session or the login screen holding logind's
+                // power-key lock.
+                if keysym.modified_sym().raw() == POWER_KEY
+                    && (me.session.is_some() || me.greeter_holds_power_key())
+                {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Sleep));
                 }
@@ -206,6 +226,13 @@ impl MeniscusState {
                 {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Media(argv)));
+                }
+                // The login screen takes every other key; no app gets any.
+                if me.greeter.is_some() {
+                    me.input.swallowed.insert(raw);
+                    return FilterResult::Intercept(Some(KeyOutcome::Greeter(login_key(
+                        keysym.modified_sym(),
+                    ))));
                 }
                 // Locked: every key is the lock screen's, no shortcut works.
                 if me.is_locked() {
@@ -282,6 +309,8 @@ impl MeniscusState {
             Some(KeyOutcome::Media(argv)) => run_media(argv),
             Some(KeyOutcome::Clipboard(keycode)) => self.send_as_ctrl(keycode, time),
             Some(KeyOutcome::Screenshot(shot)) => self.take_screenshot(shot),
+            Some(KeyOutcome::Greeter(Some(k))) => self.greeter_key(k),
+            Some(KeyOutcome::Greeter(None)) => {}
             Some(KeyOutcome::Sleep) => {
                 tracing::info!("power key: going to sleep");
                 // Off the main loop: systemctl waits on logind.
@@ -471,6 +500,13 @@ impl MeniscusState {
             .desk
             .clamp_point(crate::model::Point::new(pos.x, pos.y));
         let pos: Point<f64, Logical> = (kept.x, kept.y).into();
+        // The login screen: no apps, only its beads.
+        if self.greeter.is_some() {
+            self.input.raw_pointer = pos;
+            self.input.pointer = pos;
+            self.greeter_motion(kept);
+            return;
+        }
         // How far the device moved, whatever the pointer may do.
         let moved = pos - self.input.raw_pointer;
         self.input.raw_pointer = pos;
@@ -616,6 +652,14 @@ impl MeniscusState {
     pub fn pointer_button(&mut self, button: u32, pressed: bool, time: u32) {
         self.user_active();
         self.input.resizing = None;
+        // The login screen: a left click picks a bead.
+        if self.greeter.is_some() {
+            if pressed && button == BTN_LEFT {
+                let p = self.input.pointer;
+                self.greeter_click(crate::model::Point::new(p.x, p.y));
+            }
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -856,6 +900,10 @@ impl MeniscusState {
     /// drop too small to use) it resizes the drop; otherwise it goes to the app.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
         self.user_active();
+        // The login screen does nothing with scrolling.
+        if self.greeter.is_some() {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

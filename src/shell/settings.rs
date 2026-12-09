@@ -47,7 +47,7 @@ type Stamp = (SystemTime, u64, u64);
 
 /// The settings file being watched.
 pub(crate) struct Watched {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     /// `None`: there was no file last time.
     stamp: Option<Stamp>,
     /// Read at least once.
@@ -176,7 +176,11 @@ impl MeniscusState {
         }
         if new.look != old.look {
             self.cursors.set_size(new.look.cursor_size);
-            self.set_wallpaper(new.look.wallpaper.as_deref());
+            // The login screen always shows a wallpaper.
+            let path = self
+                .greeter_wallpaper(new.look.wallpaper.as_deref())
+                .or_else(|| new.look.wallpaper.clone());
+            self.set_wallpaper(path.as_deref());
             // The frosted glass shows the page: draw it again.
             self.backdrops.clear();
             self.needs_redraw = true;

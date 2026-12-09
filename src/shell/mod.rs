@@ -237,6 +237,8 @@ pub struct MeniscusState {
     pub(crate) hardware_outputs: Vec<settings::HardwareOutput>,
     pub(crate) outputs_file: Option<std::path::PathBuf>,
     pub(crate) outputs_written: String,
+    /// The login screen, when meniscus is run as greetd's greeter.
+    pub greeter: Option<greeter::GreeterMode>,
 }
 
 impl MeniscusState {
@@ -413,6 +415,7 @@ impl MeniscusState {
             hardware_outputs: Vec::new(),
             outputs_file: None,
             outputs_written: String::new(),
+            greeter: None,
             dh,
         };
         state.set_output_mode(output_size, 1.0);

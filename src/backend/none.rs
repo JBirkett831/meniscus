@@ -5,7 +5,7 @@
 
 use std::{
     os::unix::net::UnixStream,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread::JoinHandle,
     time::Duration,
 };
@@ -26,7 +26,7 @@ use crate::{
         Page, WindowId,
         bindings::{Bindings, Modifier},
     },
-    shell::{ClientState, MeniscusState},
+    shell::{ClientState, MeniscusState, greeter::GreeterOptions},
 };
 
 /// Size of the pretend screen.
@@ -60,6 +60,30 @@ pub struct Snapshot {
     pub pointer: (f64, f64),
     /// The settings in use.
     pub settings: crate::model::settings::Settings,
+    /// The login screen, in greeter mode.
+    pub greeter: Option<GreeterSnapshot>,
+}
+
+/// What a test can see of the login screen (never the typed text itself).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GreeterSnapshot {
+    /// The chosen user's login name and session's id.
+    pub user: String,
+    pub session: String,
+    pub users: Vec<String>,
+    pub sessions: Vec<String>,
+    /// How many characters are typed.
+    pub typed: usize,
+    /// `typing`, `checking`, `prompt`, `starting` or `started`.
+    pub phase: String,
+    pub note: Option<String>,
+    /// Whether apps could connect (a Wayland socket is open).
+    pub listening: bool,
+    pub motion_socket: bool,
+    /// The settings file read.
+    pub settings_file: Option<std::path::PathBuf>,
+    /// Helper processes running (the power-key lock included).
+    pub helpers: usize,
 }
 
 enum Command {
@@ -95,12 +119,36 @@ enum Command {
 pub struct Headless {
     commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
+    /// How greeter mode ended, once it has.
+    result: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 impl Headless {
     pub fn start() -> Self {
+        Self::run(None).expect("headless meniscus failed to start")
+    }
+
+    /// meniscus as the login screen. Its first frame and a keyboard count
+    /// as there at once.
+    pub fn start_greeter(o: GreeterOptions) -> Result<Headless, String> {
+        Self::run(Some(o))
+    }
+
+    /// Whether meniscus has stopped (by itself, in greeter mode).
+    pub fn stopped(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// How greeter mode ended (`None` while it runs, or not a greeter).
+    pub fn result(&self) -> Option<Result<(), String>> {
+        self.result.lock().ok().and_then(|r| r.clone())
+    }
+
+    fn run(greeter: Option<GreeterOptions>) -> Result<Self, String> {
         let (commands, receiver) = channel::channel::<Command>();
-        let (ready_tx, ready_rx) = mpsc::channel();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let result = Arc::new(Mutex::new(None));
+        let result_out = result.clone();
         let thread = std::thread::spawn(move || {
             let mut event_loop = EventLoop::<MeniscusState>::try_new().expect("event loop");
             let mut display = Display::<MeniscusState>::new().expect("display");
@@ -123,7 +171,16 @@ impl Headless {
                     run_command(state, command);
                 })
                 .expect("command channel");
-            ready_tx.send(()).ok();
+            let in_greeter = greeter.is_some();
+            if let Some(o) = greeter {
+                if let Err(err) = state.start_greeter(o) {
+                    ready_tx.send(Err(err)).ok();
+                    return;
+                }
+                state.greeter_frame_shown();
+                state.greeter_keyboard_ready();
+            }
+            ready_tx.send(Ok(())).ok();
             // A GPU renderer, made the first time a screen copy is asked for
             // (if there is a GPU; without one, copies fail).
             let mut copier: Option<Option<smithay::backend::renderer::gles::GlesRenderer>> = None;
@@ -151,11 +208,24 @@ impl Headless {
                     state.dispatch(&mut display);
                 }
             }
+            if in_greeter {
+                state.stop_greeter();
+                if let Ok(mut r) = result_out.lock() {
+                    *r = Some(state.greeter_result());
+                }
+            }
         });
-        ready_rx.recv().expect("headless meniscus failed to start");
-        Self {
-            commands,
-            thread: Some(thread),
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                commands,
+                thread: Some(thread),
+                result,
+            }),
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                Err(err)
+            }
+            Err(_) => Err("headless meniscus failed to start".into()),
         }
     }
 
@@ -328,6 +398,19 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                     (p.x, p.y)
                 },
                 settings: state.settings.clone(),
+                greeter: state.greeter.as_ref().map(|g| GreeterSnapshot {
+                    user: g.greeter.users[g.greeter.user].name.clone(),
+                    session: g.greeter.sessions[g.greeter.session].id.clone(),
+                    users: g.greeter.users.iter().map(|u| u.name.clone()).collect(),
+                    sessions: g.greeter.sessions.iter().map(|s| s.id.clone()).collect(),
+                    typed: g.greeter.flow.typed_len(),
+                    phase: g.phase_name().to_string(),
+                    note: g.greeter.flow.note.clone(),
+                    listening: state.socket_name.is_some(),
+                    motion_socket: state.motion_socket_file.is_some(),
+                    settings_file: state.settings_file.as_ref().map(|w| w.path.clone()),
+                    helpers: state.helpers.len() + usize::from(g.inhibit.is_some()),
+                }),
             });
         }
         Command::Motion(x, y) => state.pointer_motion((x, y).into(), time),
