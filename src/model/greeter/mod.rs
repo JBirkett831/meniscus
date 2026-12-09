@@ -179,12 +179,17 @@ impl Greeter {
             }
             Target::Session(i) => {
                 if i >= self.sessions.len()
+                    || i == self.session
                     || !matches!(self.flow.phase, Phase::Typing | Phase::Prompt { .. })
                 {
                     return vec![];
                 }
                 let fx = self.flow.cancel();
                 self.session = i;
+                self.memory.insert(
+                    self.users[self.user].name.clone(),
+                    self.sessions[i].id.clone(),
+                );
                 fx
             }
         }
@@ -289,6 +294,36 @@ mod tests {
         assert_eq!(g.flow.typed_len(), 0);
         g.key(Key::Tab, 0);
         assert_eq!(g.session, 0);
+    }
+
+    #[test]
+    fn re_choosing_the_session_keeps_the_field() {
+        let mut g = greeter(&Remembered::default());
+        g.key(Key::Char('a'), 0);
+        assert!(g.choose(Target::Session(0), 0).is_empty());
+        assert_eq!((g.session, g.flow.typed_len()), (0, 1));
+        // Tab with only one session does nothing
+        let mut g = Greeter::new(
+            vec![user("safyre")],
+            vec![session("safyre")],
+            &Remembered::default(),
+        )
+        .unwrap();
+        g.key(Key::Char('a'), 0);
+        assert!(g.key(Key::Tab, 0).is_empty());
+        assert_eq!((g.session, g.flow.typed_len()), (0, 1));
+    }
+
+    #[test]
+    fn a_session_choice_survives_switching_user_away_and_back() {
+        let mut g = greeter(&Remembered::default());
+        g.choose(Target::Session(1), 0);
+        g.key(Key::Right, 0);
+        assert_eq!(g.users[g.user].name, "ana");
+        assert_eq!(g.session, 0);
+        g.key(Key::Left, 0);
+        assert_eq!(g.users[g.user].name, "safyre");
+        assert_eq!(g.sessions[g.session].id, "safyre-niri");
     }
 
     #[test]

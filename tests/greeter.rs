@@ -107,6 +107,8 @@ fn keycode(c: char) -> u32 {
 }
 
 const ESC: u32 = 1 + 8;
+const CTRL: u32 = 29 + 8;
+const LOGO: u32 = 125 + 8;
 const RIGHT: u32 = 106 + 8;
 
 fn tap(m: &Headless, code: u32) {
@@ -238,6 +240,21 @@ fn slow_pam_does_not_block_and_ignores_keys() {
     assert_eq!(g.note.as_deref(), Some("Try again"));
     assert_eq!((g.typed, g.phase.as_str()), (0, "typing"));
     assert!(!s.log().contains(&"response nopeabc".to_string()));
+}
+
+#[test]
+fn ctrl_and_logo_letters_type_nothing() {
+    let s = Setup::new("ctrl", PASSWD_ONE, FakeOptions::default());
+    let m = s.start();
+    type_text(&m, "ab");
+    for held in [CTRL, LOGO] {
+        m.key(held, true);
+        type_text(&m, "u");
+        m.key(held, false);
+    }
+    assert_eq!(greeter(&m).typed, 2);
+    type_text(&m, "c");
+    assert_eq!(greeter(&m).typed, 3);
 }
 
 #[test]

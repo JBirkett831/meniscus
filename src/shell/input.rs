@@ -77,7 +77,12 @@ enum KeyOutcome {
 }
 
 /// What a key means on the login screen.
-fn login_key(sym: smithay::input::keyboard::Keysym) -> Option<crate::model::greeter::flow::Key> {
+/// A key on the login screen. With Ctrl or Logo held a letter is a
+/// shortcut, not text, so it types nothing.
+fn login_key(
+    sym: smithay::input::keyboard::Keysym,
+    mods: Mods,
+) -> Option<crate::model::greeter::flow::Key> {
     use crate::model::greeter::flow::Key;
     use smithay::input::keyboard::keysyms as k;
     Some(match sym.raw() {
@@ -87,6 +92,7 @@ fn login_key(sym: smithay::input::keyboard::Keysym) -> Option<crate::model::gree
         k::KEY_Left => Key::Left,
         k::KEY_Right => Key::Right,
         k::KEY_Tab => Key::Tab,
+        _ if mods.ctrl || mods.logo => return None,
         _ => Key::Char(sym.key_char().filter(|c| !c.is_control())?),
     })
 }
@@ -232,6 +238,7 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Greeter(login_key(
                         keysym.modified_sym(),
+                        mods,
                     ))));
                 }
                 // Locked: every key is the lock screen's, no shortcut works.
