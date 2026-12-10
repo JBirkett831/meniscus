@@ -486,19 +486,15 @@ fn a_rise_is_used_once() {
 
 #[test]
 fn with_motion_off_a_rise_just_appears() {
-    use std::io::Write;
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let (a, mut stream) = opener(&meniscus, &mut client, "off");
+    send_rise(&meniscus, &mut stream, b"rise 0 100 50\n");
     meniscus.set_motion(false);
-    stream.write_all(b"rise 0 100 50\n").unwrap();
-    meniscus.set_clock(5_000);
     let _b = open_from(&mut client, &a);
     let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
-    meniscus.set_clock(5_000);
-    let snap2 = meniscus.snapshot();
-    assert!(snap2.motions.is_empty() && !snap2.animating);
-    assert_eq!(snap2.pending_rises, 0, "consumed");
+    assert!(snap.motions.is_empty() && !snap.animating);
+    assert_eq!(snap.pending_rises, 0, "used up all the same");
     let page = snap.page.size();
     let (a_drop, b_drop) = (snap.page.drop(A).unwrap(), snap.page.drop(B).unwrap());
     assert!(
@@ -508,6 +504,43 @@ fn with_motion_off_a_rise_just_appears() {
                 >= a_drop.outline_half(page).h + b_drop.outline_half(page).h,
         "beside its opener"
     );
+}
+
+#[test]
+fn a_rise_from_beyond_the_window_stays_on_its_edge() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "huge");
+    let corner = meniscus::model::surface_to_page(
+        &meniscus.snapshot().page.drop(A).unwrap(),
+        meniscus::model::Size::new(WIN_W as f64, WIN_H as f64),
+        WIN_W as f64,
+        WIN_H as f64,
+    );
+    send_rise(&meniscus, &mut stream, b"rise 0 1e308 1e308\n");
+    let _b = open_from(&mut client, &a);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    let Some(MotionKind::Rise { from }) = kind_of(&meniscus, B) else {
+        panic!("B doesn't rise");
+    };
+    assert!(from.x.is_finite() && from.y.is_finite());
+    assert_eq!(from, corner, "the opener's corner");
+}
+
+#[test]
+fn only_an_apps_newest_rise_is_kept() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (_a, mut stream) = opener(&meniscus, &mut client, "flood");
+    let mut lines = Vec::new();
+    for i in 0..200 {
+        lines.extend_from_slice(format!("rise 0 {i} 1\n").as_bytes());
+    }
+    send_rise(&meniscus, &mut stream, &lines);
+    for _ in 0..5 {
+        meniscus.set_clock(5_000);
+        assert_eq!(meniscus.snapshot().pending_rises, 1);
+    }
 }
 
 use wayland_client::Proxy;

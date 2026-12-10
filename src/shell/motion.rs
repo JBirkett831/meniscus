@@ -56,11 +56,16 @@ impl MeniscusState {
     /// A window just showed: it falls (or rises, if its app asked), unless
     /// something already started it travelling from the app that opened it.
     pub(crate) fn start_fall(&mut self, id: WindowId) {
-        if !self.motion_enabled || self.motions.contains_key(&id) {
+        if self.motions.contains_key(&id) {
+            return;
+        }
+        // With motion off a rise is still used up; nothing moves.
+        let rise = self.take_rise(id);
+        if !self.motion_enabled {
             return;
         }
         let now = self.motion_now();
-        let kind = match self.take_rise(id) {
+        let kind = match rise {
             Some(from) => MotionKind::Rise { from },
             None => MotionKind::Fall,
         };
@@ -70,7 +75,7 @@ impl MeniscusState {
 
     /// The newest unexpired `rise` from `id`'s app, used up.
     fn take_rise(&mut self, id: WindowId) -> Option<Point> {
-        if self.desk.is_gadget(id) || self.desk.is_settings(id) || self.desk.is_prompt(id) {
+        if !self.may_rise(id) {
             return None;
         }
         let pid = self.window_pid(id)?;
@@ -82,6 +87,11 @@ impl MeniscusState {
             .iter()
             .rposition(|r| r.pid == pid && r.opener != id)?;
         Some(self.pending_rises.remove(i).from)
+    }
+
+    /// Gadgets, Settings and prompts never rise.
+    fn may_rise(&self, id: WindowId) -> bool {
+        !self.desk.is_gadget(id) && !self.desk.is_settings(id) && !self.desk.is_prompt(id)
     }
 
     /// The socket is read on frames, so a `rise` can come just after its
@@ -102,9 +112,7 @@ impl MeniscusState {
                         && m.elapsed(now) < BECOMES_TRAVEL
                 })
                 .map(|(id, m)| (m.start, *id))
-                .filter(|&(_, id)| {
-                    !self.desk.is_gadget(id) && self.window_pid(id) == Some(rise.pid)
-                })
+                .filter(|&(_, id)| self.may_rise(id) && self.window_pid(id) == Some(rise.pid))
                 .max();
             if let Some((_, id)) = late {
                 self.motions
@@ -143,15 +151,19 @@ impl MeniscusState {
                 self.desk.place_beside(target, source);
                 self.needs_redraw = true;
             }
-            if !self.motion_enabled
-                || self
-                    .motions
-                    .get(&target)
-                    .is_some_and(|m| matches!(m.kind, MotionKind::Rise { .. }))
+            if self
+                .motions
+                .get(&target)
+                .is_some_and(|m| matches!(m.kind, MotionKind::Rise { .. }))
             {
                 return;
             }
-            let kind = match self.take_rise(target) {
+            // With motion off a rise is still used up; nothing moves.
+            let rise = self.take_rise(target);
+            if !self.motion_enabled {
+                return;
+            }
+            let kind = match rise {
                 Some(from) => MotionKind::Rise { from },
                 None => MotionKind::Travel { from },
             };

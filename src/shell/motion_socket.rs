@@ -377,10 +377,13 @@ impl MeniscusState {
             if app.w < 1.0 || app.h < 1.0 {
                 continue;
             }
+            // Only an app's newest rise is ever used.
+            self.pending_rises.retain(|r| r.pid != pid);
             self.pending_rises.push(PendingRise {
                 pid,
                 opener,
-                from: surface_to_page(&drop, app, x, y),
+                // Kept inside the opener's surface, so the point stays on it.
+                from: surface_to_page(&drop, app, x.min(app.w), y.min(app.h)),
                 at: time,
             });
         }
