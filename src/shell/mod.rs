@@ -220,6 +220,8 @@ pub struct MeniscusState {
     pub(crate) fake_now: Option<u64>,
     /// The window being shown right now (while its wires are made).
     pub(crate) just_shown: Vec<WindowId>,
+    /// Apps' `rise` lines waiting for their next window.
+    pub pending_rises: Vec<motion::PendingRise>,
     /// Gadgets listening on the motion socket.
     pub(crate) motion_subscribers: Vec<motion_socket::Subscriber>,
     /// The motion socket's file, removed when meniscus goes.
@@ -405,6 +407,7 @@ impl MeniscusState {
             motion_enabled: motion::enabled_from_env(),
             fake_now: None,
             just_shown: Vec::new(),
+            pending_rises: Vec::new(),
             motion_subscribers: Vec::new(),
             motion_socket_file: None,
             settings: crate::model::settings::Settings::default(),

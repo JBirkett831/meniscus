@@ -235,6 +235,15 @@ impl Drop {
     }
 }
 
+/// Where point (`x`, `y`) of an app's surface (`app` px big) is on the
+/// page, with the app drawn into `drop`'s content.
+pub fn surface_to_page(drop: &Drop, app: Size, x: f64, y: f64) -> Point {
+    Point::new(
+        drop.centre.x - drop.content.w / 2.0 + x / app.w * drop.content.w,
+        drop.centre.y - drop.content.h / 2.0 + y / app.h * drop.content.h,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +444,16 @@ mod tests {
         ));
         let tiny = d.scaled(0.0001, PAGE);
         assert!(close(tiny.content.w, Drop::droplet_content(d.aspect()).w));
+    }
+
+    #[test]
+    fn surface_point_maps_into_the_drop() {
+        let d = Drop::new(Point::new(900.0, 500.0), Size::new(600.0, 400.0));
+        let app = Size::new(1200.0, 800.0);
+        assert_eq!(surface_to_page(&d, app, 0.0, 0.0), Point::new(600.0, 300.0));
+        assert_eq!(
+            surface_to_page(&d, app, 1200.0, 800.0),
+            Point::new(1200.0, 700.0)
+        );
     }
 }

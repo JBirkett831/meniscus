@@ -8,7 +8,7 @@ use meniscus::{
     backend::none::Headless,
     model::{
         WindowId,
-        motion::{BEAD_TRAVEL, CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE},
+        motion::{BEAD_TRAVEL, CLOSE_TOTAL, MotionKind, PUT_AWAY, RESTORE, RISE_WAIT},
     },
     shell::input::BTN_LEFT,
 };
@@ -326,6 +326,188 @@ fn a_bead_hanging_from_a_returning_drop_travels_out_of_it_after_it_returns() {
     let snap = meniscus.snapshot();
     assert!(snap.appearing.is_empty());
     assert!(!snap.animating);
+}
+
+/// A fresh path for a motion socket.
+fn motion_socket(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("meniscus-rise-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join("sock")
+}
+
+/// Connects to the motion socket as the app (this test process), asks for
+/// shape lines and waits for window 0's.
+fn shape_asker(meniscus: &Headless, name: &str) -> std::os::unix::net::UnixStream {
+    use std::io::{BufRead, Write};
+    let path = motion_socket(name);
+    meniscus.serve_motion(path.clone());
+    let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    stream.write_all(b"shape\n").unwrap();
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    reader
+        .get_ref()
+        .set_read_timeout(Some(std::time::Duration::from_millis(50)))
+        .unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        assert!(
+            std::time::Instant::now() < end,
+            "no shape line for window 0"
+        );
+        // A frame is needed for meniscus to read and answer.
+        meniscus.set_clock(5_000);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() && line.starts_with("shape 0 ") {
+            return stream;
+        }
+    }
+}
+
+/// Sends `rise` and waits until meniscus has read it.
+fn send_rise(meniscus: &Headless, stream: &mut std::os::unix::net::UnixStream, line: &[u8]) {
+    use std::io::Write;
+    let before = meniscus.snapshot().pending_rises;
+    stream.write_all(line).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while meniscus.snapshot().pending_rises == before {
+        assert!(std::time::Instant::now() < end, "rise never read");
+        meniscus.set_clock(5_000);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A mapped and at rest at 5 s, asking for shape lines.
+fn opener(
+    meniscus: &Headless,
+    client: &mut Client,
+    name: &str,
+) -> (common::Toplevel, std::os::unix::net::UnixStream) {
+    meniscus.set_clock(0);
+    let a = client.mapped_toplevel();
+    meniscus.set_clock(5_000);
+    eventually(meniscus, |s| {
+        s.page.drop(A).is_some() && s.motions.is_empty()
+    });
+    let stream = shape_asker(meniscus, name);
+    (a, stream)
+}
+
+/// Opens a window with an activation token from `a`.
+fn open_from(client: &mut Client, a: &common::Toplevel) -> common::Toplevel {
+    let token = client.activation_token(Some(&a.surface));
+    let b = client.unmapped_toplevel();
+    client.activate(&token, &b.surface);
+    client.attach_buffer(&b.surface, WIN_W, WIN_H);
+    b
+}
+
+fn rise_point(snap: &meniscus::backend::none::Snapshot) -> meniscus::model::Point {
+    meniscus::model::surface_to_page(
+        &snap.page.drop(A).unwrap(),
+        meniscus::model::Size::new(WIN_W as f64, WIN_H as f64),
+        100.0,
+        50.0,
+    )
+}
+
+#[test]
+fn a_window_after_rise_rises_from_the_point() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "rises");
+    let from = rise_point(&meniscus.snapshot());
+    send_rise(&meniscus, &mut stream, b"rise 0 100 50\n");
+    let _b = open_from(&mut client, &a);
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Rise { from }));
+    assert!(snap.page.signal().partners(B).any(|p| p == A), "wired to A");
+}
+
+#[test]
+fn an_expired_rise_is_a_travel() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "expired");
+    send_rise(&meniscus, &mut stream, b"rise 0 100 50\n");
+    meniscus.set_clock(5_000 + RISE_WAIT + 1);
+    let _b = open_from(&mut client, &a);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(matches!(
+        kind_of(&meniscus, B),
+        Some(MotionKind::Travel { .. })
+    ));
+}
+
+#[test]
+fn a_rise_read_just_after_the_window_showed_still_counts() {
+    use std::io::Write;
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "late");
+    let from = rise_point(&meniscus.snapshot());
+    let _b = open_from(&mut client, &a);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(matches!(
+        kind_of(&meniscus, B),
+        Some(MotionKind::Travel { .. })
+    ));
+    meniscus.set_clock(5_100);
+    stream.write_all(b"rise 0 100 50\n").unwrap();
+    let snap = eventually(&meniscus, |s| {
+        s.motions
+            .iter()
+            .any(|&(id, k)| id == B && matches!(k, MotionKind::Rise { .. }))
+    });
+    assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Rise { from }));
+    assert_eq!(snap.pending_rises, 0, "used up");
+}
+
+#[test]
+fn a_rise_is_used_once() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "once");
+    send_rise(&meniscus, &mut stream, b"rise 0 100 50\n");
+    let _b = open_from(&mut client, &a);
+    eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert!(matches!(
+        kind_of(&meniscus, B),
+        Some(MotionKind::Rise { .. })
+    ));
+    let _c = open_from(&mut client, &a);
+    let c_id = WindowId(3);
+    eventually(&meniscus, |s| s.page.drop(c_id).is_some());
+    assert!(matches!(
+        kind_of(&meniscus, c_id),
+        Some(MotionKind::Travel { .. })
+    ));
+}
+
+#[test]
+fn with_motion_off_a_rise_just_appears() {
+    use std::io::Write;
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "off");
+    meniscus.set_motion(false);
+    stream.write_all(b"rise 0 100 50\n").unwrap();
+    meniscus.set_clock(5_000);
+    let _b = open_from(&mut client, &a);
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    meniscus.set_clock(5_000);
+    let snap2 = meniscus.snapshot();
+    assert!(snap2.motions.is_empty() && !snap2.animating);
+    assert_eq!(snap2.pending_rises, 0, "consumed");
+    let page = snap.page.size();
+    let (a_drop, b_drop) = (snap.page.drop(A).unwrap(), snap.page.drop(B).unwrap());
+    assert!(
+        (b_drop.centre.x - a_drop.centre.x).abs()
+            >= a_drop.outline_half(page).w + b_drop.outline_half(page).w
+            || (b_drop.centre.y - a_drop.centre.y).abs()
+                >= a_drop.outline_half(page).h + b_drop.outline_half(page).h,
+        "beside its opener"
+    );
 }
 
 use wayland_client::Proxy;

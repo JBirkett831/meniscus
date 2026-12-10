@@ -3,9 +3,21 @@
 
 use super::MeniscusState;
 use crate::model::{
-    Drop, WindowId,
-    motion::{BEAD_TRAVEL, BECOMES_TRAVEL, Motion, MotionKind, RESTORE, bead_travel},
+    Drop, Point, WindowId,
+    motion::{BEAD_TRAVEL, BECOMES_TRAVEL, Motion, MotionKind, RESTORE, RISE_WAIT, bead_travel},
 };
+
+/// An app said (`rise` on the motion socket) that its next window should
+/// grow out of point `from` of its window `opener`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingRise {
+    pub pid: u32,
+    pub opener: WindowId,
+    /// On the desk.
+    pub from: Point,
+    /// When it was read (motion clock, ms).
+    pub at: u64,
+}
 
 /// A drop that has left the page but is still on its way out: a closed
 /// window drying away (water only, its surfaces are gone), or a window being
@@ -41,17 +53,66 @@ impl MeniscusState {
         self.needs_redraw = true;
     }
 
-    /// A window just showed: it falls, unless something already started it
-    /// travelling from the app that opened it.
+    /// A window just showed: it falls (or rises, if its app asked), unless
+    /// something already started it travelling from the app that opened it.
     pub(crate) fn start_fall(&mut self, id: WindowId) {
-        if !self.motion_enabled {
+        if !self.motion_enabled || self.motions.contains_key(&id) {
             return;
         }
         let now = self.motion_now();
-        self.motions
-            .entry(id)
-            .or_insert(Motion::new(MotionKind::Fall, now));
+        let kind = match self.take_rise(id) {
+            Some(from) => MotionKind::Rise { from },
+            None => MotionKind::Fall,
+        };
+        self.motions.insert(id, Motion::new(kind, now));
         self.needs_redraw = true;
+    }
+
+    /// The newest unexpired `rise` from `id`'s app, used up.
+    fn take_rise(&mut self, id: WindowId) -> Option<Point> {
+        if self.desk.is_gadget(id) || self.desk.is_settings(id) || self.desk.is_prompt(id) {
+            return None;
+        }
+        let pid = self.window_pid(id)?;
+        let now = self.motion_now();
+        self.pending_rises
+            .retain(|r| now.saturating_sub(r.at) <= RISE_WAIT);
+        let i = self
+            .pending_rises
+            .iter()
+            .rposition(|r| r.pid == pid && r.opener != id)?;
+        Some(self.pending_rises.remove(i).from)
+    }
+
+    /// The socket is read on frames, so a `rise` can come just after its
+    /// window showed: a window of that app that only just started falling
+    /// or travelling rises instead.
+    pub(crate) fn rise_late_windows(&mut self) {
+        let now = self.motion_now();
+        let mut i = self.pending_rises.len();
+        while i > 0 {
+            i -= 1;
+            let rise = self.pending_rises[i];
+            let late = self
+                .motions
+                .iter()
+                .filter(|(id, m)| {
+                    **id != rise.opener
+                        && matches!(m.kind, MotionKind::Fall | MotionKind::Travel { .. })
+                        && m.elapsed(now) < BECOMES_TRAVEL
+                })
+                .map(|(id, m)| (m.start, *id))
+                .filter(|&(_, id)| {
+                    !self.desk.is_gadget(id) && self.window_pid(id) == Some(rise.pid)
+                })
+                .max();
+            if let Some((_, id)) = late {
+                self.motions
+                    .insert(id, Motion::new(MotionKind::Rise { from: rise.from }, now));
+                self.pending_rises.remove(i);
+                self.needs_redraw = true;
+            }
+        }
     }
 
     /// `source` opened `target`: if the target is new (not yet shown, or
@@ -70,7 +131,10 @@ impl MeniscusState {
                 !self.desk.windows_bottom_to_top().contains(&target)
                     || self.just_shown.contains(&target)
             }
-            Some(m) => m.kind == MotionKind::Fall && m.elapsed(now) < BECOMES_TRAVEL,
+            Some(m) => {
+                matches!(m.kind, MotionKind::Fall | MotionKind::Rise { .. })
+                    && m.elapsed(now) < BECOMES_TRAVEL
+            }
         };
         if fresh {
             // A new drop lands beside its opener, so the wire shows (unless
@@ -79,11 +143,19 @@ impl MeniscusState {
                 self.desk.place_beside(target, source);
                 self.needs_redraw = true;
             }
-            if !self.motion_enabled {
+            if !self.motion_enabled
+                || self
+                    .motions
+                    .get(&target)
+                    .is_some_and(|m| matches!(m.kind, MotionKind::Rise { .. }))
+            {
                 return;
             }
-            self.motions
-                .insert(target, Motion::new(MotionKind::Travel { from }, now));
+            let kind = match self.take_rise(target) {
+                Some(from) => MotionKind::Rise { from },
+                None => MotionKind::Travel { from },
+            };
+            self.motions.insert(target, Motion::new(kind, now));
             self.needs_redraw = true;
         }
     }

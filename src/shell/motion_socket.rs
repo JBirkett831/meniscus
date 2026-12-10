@@ -6,6 +6,10 @@
 //! Any app may also ask for its windows' visible outlines by sending the line
 //! `shape`: from then on it hears `shape <n> <a> <b> <exponent>` lines for
 //! all its windows (see `model::shape_feed`).
+//!
+//! Such an app may then send `rise <n> <x> <y>` just before it shows a new
+//! window: that window grows out of point (`x`, `y`) (surface px) of its
+//! window `n` (numbered as in its shape lines) instead of falling.
 
 use std::{
     collections::HashMap,
@@ -16,8 +20,11 @@ use std::{
 
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use super::MeniscusState;
-use crate::model::{Point, Size, WindowId, motion_feed::MotionFeed, shape_feed::ShapeFeed};
+use super::{MeniscusState, motion::PendingRise};
+use crate::model::{
+    Point, Size, WindowId, motion::RISE_WAIT, motion_feed::MotionFeed, shape_feed::ShapeFeed,
+    surface_to_page,
+};
 
 /// Most bytes kept for a connection that isn't reading before it is dropped.
 const MAX_UNSENT: usize = 64 * 1024;
@@ -55,9 +62,45 @@ pub(crate) struct Subscriber {
     unsent: Vec<u8>,
     /// The start of a line it is still sending.
     unread: Vec<u8>,
+    /// `rise` lines read and not yet used: window number and point.
+    rises: Vec<(usize, f64, f64)>,
+}
+
+/// A `rise <n> <x> <y>` line: window number and a point in its surface
+/// (finite, not negative).
+pub fn parse_rise(line: &[u8]) -> Option<(usize, f64, f64)> {
+    let mut fields = std::str::from_utf8(line).ok()?.split(' ');
+    if fields.next()? != "rise" {
+        return None;
+    }
+    let n = fields.next()?.parse().ok()?;
+    let mut coord = || {
+        fields
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    let (x, y) = (coord()?, coord()?);
+    fields.next().is_none().then_some((n, x, y))
 }
 
 impl Subscriber {
+    fn new(stream: UnixStream, pid: u32) -> Self {
+        Self {
+            stream,
+            pid,
+            feed: MotionFeed::new(),
+            wants_shape: false,
+            shapes: ShapeFeed::new(),
+            numbers: HashMap::new(),
+            next: 0,
+            unsent: Vec::new(),
+            unread: Vec::new(),
+            rises: Vec::new(),
+        }
+    }
+
     /// The other end closed (or the connection failed).
     fn hung_up(&self) -> bool {
         let mut byte = [0u8; 1];
@@ -70,7 +113,8 @@ impl Subscriber {
     }
 
     /// Reads what it sent without waiting (at most `MAX_READ` bytes), and
-    /// notes a `shape` line. Anything else is ignored.
+    /// notes a `shape` line, and after it `rise` lines. Anything else is
+    /// ignored.
     fn read(&mut self) {
         let mut buf = [0u8; MAX_READ];
         let n =
@@ -80,7 +124,7 @@ impl Subscriber {
             };
         for &byte in &buf[..n] {
             if byte != b'\n' {
-                // A line too long to be `shape` is kept short; it can't match.
+                // A line too long is kept short; it can't match.
                 if self.unread.len() <= MAX_LINE {
                     self.unread.push(byte);
                 }
@@ -88,6 +132,11 @@ impl Subscriber {
             }
             if self.unread == b"shape" {
                 self.wants_shape = true;
+            } else if self.wants_shape
+                && self.unread.len() <= MAX_LINE
+                && let Some(rise) = parse_rise(&self.unread)
+            {
+                self.rises.push(rise);
             }
             self.unread.clear();
         }
@@ -209,17 +258,7 @@ impl MeniscusState {
         }
         // Connections whose gadget never moved are only noticed gone here.
         self.motion_subscribers.retain(|s| !s.hung_up());
-        self.motion_subscribers.push(Subscriber {
-            stream,
-            pid,
-            feed: MotionFeed::new(),
-            wants_shape: false,
-            shapes: ShapeFeed::new(),
-            numbers: HashMap::new(),
-            next: 0,
-            unsent: Vec::new(),
-            unread: Vec::new(),
-        });
+        self.motion_subscribers.push(Subscriber::new(stream, pid));
         // Its first line comes with the next frame.
         self.needs_redraw = true;
     }
@@ -263,6 +302,8 @@ impl MeniscusState {
             .filter(|w| w.gadget || any_shape)
             .collect();
         shown.sort_by_key(|w| w.id);
+        // `rise` lines, as (process, window, point in its surface).
+        let mut rises = Vec::new();
         subscribers.retain_mut(|s| {
             // A subscriber's windows: its gadgets, and if it asked for
             // shape all its windows without a parent.
@@ -298,6 +339,12 @@ impl MeniscusState {
                     shapes.push((number, a, b, n));
                 }
             }
+            for (n, x, y) in s.rises.drain(..) {
+                // An unknown number is ignored.
+                if let Some((&id, _)) = s.numbers.iter().find(|(_, m)| **m == n) {
+                    rises.push((s.pid, id, x, y));
+                }
+            }
             for line in s.feed.lines(time, &drops) {
                 s.unsent.extend_from_slice(line.as_bytes());
             }
@@ -311,6 +358,35 @@ impl MeniscusState {
             keep
         });
         self.motion_subscribers = subscribers;
+        self.note_rises(time, rises);
+    }
+
+    /// Keep each `rise` for the app's next window (dropping expired ones),
+    /// or hand it to a window that showed just before it was read.
+    fn note_rises(&mut self, time: u64, rises: Vec<(u32, WindowId, f64, f64)>) {
+        self.pending_rises
+            .retain(|r| time.saturating_sub(r.at) <= RISE_WAIT);
+        if !self.motion_enabled {
+            // Nothing moves: the rise is simply used up.
+            return;
+        }
+        for (pid, opener, x, y) in rises {
+            let (Some(drop), Some(app)) = (self.drawn_drop(opener), self.app_size(opener)) else {
+                continue;
+            };
+            if app.w < 1.0 || app.h < 1.0 {
+                continue;
+            }
+            self.pending_rises.push(PendingRise {
+                pid,
+                opener,
+                from: surface_to_page(&drop, app, x, y),
+                at: time,
+            });
+        }
+        if !self.pending_rises.is_empty() {
+            self.rise_late_windows();
+        }
     }
 
     /// The part of an app that shows, in the app's own surface px: the
@@ -344,5 +420,48 @@ impl MeniscusState {
             .origin;
         let centre = Point::new(drop.centre.x - origin.x, drop.centre.y - origin.y);
         Some((centre, 2.0 * drop.outline_half(page).w))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn parses_rise_lines() {
+        assert_eq!(parse_rise(b"rise 3 120.5 40"), Some((3, 120.5, 40.0)));
+        for bad in [
+            &b"rise 3 1 2 4"[..],
+            b"rise x 1 2",
+            b"rise 3 -1 2",
+            b"rise 3 NaN 2",
+            b"rise 3 inf 2",
+            b"rise 3 1",
+            b"rose 3 1 2",
+            b"",
+        ] {
+            assert_eq!(parse_rise(bad), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    fn subscriber() -> (Subscriber, UnixStream) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        (Subscriber::new(ours, 1), theirs)
+    }
+
+    #[test]
+    fn rise_needs_shape_first() {
+        let (mut s, mut app) = subscriber();
+        app.write_all(b"rise 0 1 2\n").unwrap();
+        s.read();
+        assert!(s.rises.is_empty());
+        app.write_all(b"shape\nrise 0 1 2\nrise 0 3").unwrap();
+        s.read();
+        assert_eq!(s.rises, vec![(0, 1.0, 2.0)], "only complete lines");
+        app.write_all(b" 4\n").unwrap();
+        s.read();
+        assert_eq!(s.rises, vec![(0, 1.0, 2.0), (0, 3.0, 4.0)]);
     }
 }

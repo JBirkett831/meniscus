@@ -51,6 +51,8 @@ pub struct Snapshot {
     pub ghost_kinds: Vec<crate::model::motion::MotionKind>,
     /// Beads waiting to appear or popping in, with when they start (ms).
     pub appearing: Vec<(WindowId, u64)>,
+    /// Apps' `rise` lines waiting for their next window.
+    pub pending_rises: usize,
     pub animating: bool,
     pub locked: bool,
     /// The size (bytes) of the PNG meniscus itself put on the clipboard;
@@ -389,6 +391,7 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                     a.sort();
                     a
                 },
+                pending_rises: state.pending_rises.len(),
                 animating: state.is_animating(),
                 locked: state.is_locked(),
                 clipboard_png: smithay::wayland::selection::data_device::current_data_device_selection_userdata(&state.seat)

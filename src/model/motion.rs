@@ -1,4 +1,4 @@
-//! How drops move: Fall, Travel and Close, as plain functions of time.
+//! How drops move: Fall, Travel, Rise and Close, as plain functions of time.
 //!
 //! A motion never changes the real drop. It only says how the drop should
 //! *look* `ms` milliseconds after it started: a drop to draw (moved, squashed
@@ -27,6 +27,9 @@ pub enum MotionKind {
     PutAway { to: Point },
     /// Brought back: the bead at `from` grows back into the drop.
     Restore { from: Point },
+    /// Grows out of the point `from` in the window that opened it (the app
+    /// said where), while their wire grows to it.
+    Rise { from: Point },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,6 +101,11 @@ pub const PUT_AWAY: f64 = 320.0;
 pub const PUT_AWAY_FADE: f64 = 140.0;
 pub const RESTORE: f64 = 340.0;
 pub const RESTORE_FOCUS: f64 = 140.0;
+// Rise out of a point in the opener (ms).
+pub const RISE: f64 = 520.0;
+pub const RISE_FOCUS: f64 = 160.0;
+/// An app's `rise` is kept this long for its next window (motion clock ms).
+pub const RISE_WAIT: u64 = 2_000;
 /// A bead appearing (after the drop it hangs from has come back) travels
 /// out of that drop along its wire, taking this long.
 pub const BEAD_TRAVEL: f64 = 300.0;
@@ -177,6 +185,7 @@ impl Motion {
             MotionKind::Close => CLOSE_TOTAL,
             MotionKind::PutAway { .. } => PUT_AWAY,
             MotionKind::Restore { .. } => RESTORE,
+            MotionKind::Rise { .. } => RISE,
         }
     }
 
@@ -201,7 +210,8 @@ impl Motion {
             }
             MotionKind::Close => close(drop, ms),
             MotionKind::PutAway { to } => put_away(drop, to, ms),
-            MotionKind::Restore { from } => restore(drop, from, ms),
+            MotionKind::Restore { from } => grow_from(drop, from, RESTORE, RESTORE_FOCUS, ms),
+            MotionKind::Rise { from } => grow_from(drop, from, RISE, RISE_FOCUS, ms),
         }
     }
 
@@ -211,6 +221,7 @@ impl Motion {
         let run = match self.kind {
             MotionKind::Travel { .. } => TRAVEL_RUN,
             MotionKind::Launch { .. } => LAUNCH_RUN,
+            MotionKind::Rise { .. } => RISE,
             _ => return None,
         };
         let ms = self.elapsed(now);
@@ -248,7 +259,8 @@ impl Motion {
             MotionKind::Travel { .. }
             | MotionKind::Launch { .. }
             | MotionKind::PutAway { .. }
-            | MotionKind::Restore { .. } => {
+            | MotionKind::Restore { .. }
+            | MotionKind::Rise { .. } => {
                 vec![]
             }
         }
@@ -310,10 +322,12 @@ fn put_away(drop: Drop, to: Point, ms: f64) -> Look {
     }
 }
 
-fn restore(drop: Drop, from: Point, ms: f64) -> Look {
-    let t = ease_out(phase(ms, 0.0, RESTORE));
+/// A bead at `from` grows into the drop over `length` ms; the app fades in
+/// over the last `focus` ms.
+fn grow_from(drop: Drop, from: Point, length: f64, focus: f64, ms: f64) -> Look {
+    let t = ease_out(phase(ms, 0.0, length));
     let mut look = Look::at_rest(drop);
-    look.app = ease_in_out(phase(ms, RESTORE - RESTORE_FOCUS, RESTORE_FOCUS));
+    look.app = ease_in_out(phase(ms, length - focus, focus));
     if t < 1.0 {
         look.drop = towards_bead(drop, from, 1.0 - t);
     }
@@ -353,6 +367,7 @@ mod tests {
             MotionKind::Close,
             MotionKind::PutAway { to: p },
             MotionKind::Restore { from: p },
+            MotionKind::Rise { from: p },
         ];
         for kind in kinds {
             for now in [0, 150, 300, 600, 5000] {
@@ -559,5 +574,54 @@ mod tests {
         assert!(m.wire_reach(LAUNCH_RUN as u64).is_none());
         assert_eq!(m.duration(), LAUNCH_TOTAL);
         assert!(m.look(drop(), PAGE, LAUNCH_TOTAL as u64).is_rest(&drop()));
+    }
+
+    #[test]
+    fn rise_grows_from_the_point() {
+        let from = Point::new(700.0, 560.0);
+        let m = Motion::new(MotionKind::Rise { from }, 0);
+        assert_eq!(m.duration(), RISE);
+        let first = m.look(drop(), PAGE, 0);
+        assert_eq!(first.drop.centre, from);
+        let across = first.drop.outline_half(PAGE).w * 2.0;
+        assert!((across - BEAD_SIZE).abs() < 1.0, "a bead: {across}");
+        assert!(m.look(drop(), PAGE, RISE as u64).is_rest(&drop()));
+        assert!(m.rings(drop(), PAGE, 100).is_empty());
+        let mut last = 0.0;
+        for ms in steps(RISE) {
+            let look = m.look(drop(), PAGE, ms);
+            if (ms as f64) <= RISE - RISE_FOCUS {
+                assert_eq!(look.app, 0.0, "hidden at {ms}");
+            } else {
+                assert!(look.app > 0.0 && look.app >= last, "fading in at {ms}");
+            }
+            let w = look.drop.content.w;
+            assert!(w >= last_w(&m, ms) - 1e-9, "only grows at {ms}");
+            last = look.app;
+        }
+    }
+
+    /// The drop's width 5 ms earlier (for "only grows").
+    fn last_w(m: &Motion, ms: u64) -> f64 {
+        m.look(drop(), PAGE, ms.saturating_sub(5)).drop.content.w
+    }
+
+    #[test]
+    fn rise_draws_its_wire_as_it_goes() {
+        let m = Motion::new(
+            MotionKind::Rise {
+                from: Point::new(700.0, 560.0),
+            },
+            0,
+        );
+        assert_eq!(m.wire_reach(0), Some(0.0));
+        let mut last = -1.0;
+        for ms in steps(RISE).take_while(|&ms| (ms as f64) < RISE) {
+            let reach = m.wire_reach(ms).unwrap();
+            assert!(reach >= last, "the wire only grows");
+            last = reach;
+        }
+        assert!(last > 0.99);
+        assert!(m.wire_reach(RISE as u64).is_none(), "whole once risen");
     }
 }

@@ -19,7 +19,7 @@ pub mod shape_feed;
 pub mod signal;
 pub mod view;
 
-pub use drop::{Drop, Region};
+pub use drop::{Drop, Region, surface_to_page};
 pub use shape::{Point, Size};
 pub use signal::{Curve, Signal, Wire, WireKind};
 

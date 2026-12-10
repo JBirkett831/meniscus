@@ -120,6 +120,21 @@ Offscreen, for pictures: add `--backend offscreen --shot-after 0.25 --out
 greeter.png`; `MENISCUS_GREETER_KEYS='hunt'` types on it first (`\n` is
 Enter).
 
+## Motion socket (for apps)
+
+meniscus serves `$XDG_RUNTIME_DIR/meniscus-motion.sock` (or
+`$MENISCUS_MOTION_SOCKET`). Apps send it lines (at most 64 bytes each):
+
+- `shape`: from then on the app hears `shape <n> <a> <b> <exponent>` for
+  each of its windows without a parent (`n` counts them in the order they
+  showed, from 0), giving the part of its surface that shows. Gadgets hear
+  where their drop is without asking.
+- `rise <n> <x> <y>` (only after `shape`): send it just before showing a
+  new window, and that window grows out of point `x`, `y` (surface px,
+  decimals allowed) of window `n`, instead of falling or running along its
+  wire. It is kept for 2 s and used once; with motion off the window just
+  appears.
+
 ## Checks
 
 ```
