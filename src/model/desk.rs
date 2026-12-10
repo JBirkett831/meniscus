@@ -396,9 +396,16 @@ impl Desk {
         self.monitors.iter().flat_map(|m| m.page.beads()).collect()
     }
 
+    /// Where a bead sits on the desk. Settings put away is the corner bead
+    /// on the first page, whichever page its drop was on.
     pub fn bead_position(&self, id: WindowId) -> Option<Point> {
         let m = &self.monitors[self.index_of(id)?];
-        m.page.bead_position(id).map(|p| m.to_desk(p))
+        let p = m.page.bead_position(id)?;
+        Some(if self.is_settings(id) {
+            self.corner_bead_point()
+        } else {
+            m.to_desk(p)
+        })
     }
 
     pub fn bead_anchor(&self, id: WindowId) -> Option<WindowId> {
@@ -406,10 +413,15 @@ impl Desk {
     }
 
     pub fn bead_at(&self, p: Point) -> Option<WindowId> {
+        let settings = self.settings_window().filter(|&id| self.is_away(id));
+        if settings.is_some() && self.corner_bead_at(p) {
+            return settings;
+        }
         self.monitors
             .iter()
             .rev()
             .find_map(|m| m.page.bead_at(m.to_page(p)))
+            .filter(|&id| Some(id) != self.settings)
     }
 
     /// The topmost drop under a point, and which part of it. A drop that
@@ -752,6 +764,21 @@ mod tests {
         assert!(d.is_settings(WindowId(1)));
         d.put_away(WindowId(1));
         assert_eq!(d.bead_position(WindowId(1)), Some(d.corner_bead_point()));
+    }
+
+    #[test]
+    fn settings_on_the_second_monitor_goes_away_into_the_first_pages_corner() {
+        let mut d = two();
+        d.add(WindowId(1), APP, Point::new(1700.0, 300.0));
+        d.set_settings(WindowId(1));
+        assert_eq!(d.monitor_of(WindowId(1)), Some("DP-1"));
+        assert!(d.put_away(WindowId(1)));
+        // The one corner bead, on the first page: not DP-1's own corner.
+        let c = d.corner_bead_point();
+        assert_eq!(d.bead_position(WindowId(1)), Some(c));
+        assert_eq!(d.bead_at(c), Some(WindowId(1)));
+        let dp1 = d.page("DP-1").unwrap().corner_bead_point();
+        assert_eq!(d.bead_at(Point::new(dp1.x + 1280.0, dp1.y)), None);
     }
 
     #[test]

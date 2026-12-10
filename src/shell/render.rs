@@ -651,9 +651,9 @@ impl MeniscusState {
                 }
             }
             for id in self.desk.beads() {
-                // On the first page Settings is the corner bead itself.
-                let first = self.desk.monitors().first().map(|m| m.name.as_str());
-                if self.desk.is_settings(id) && self.desk.monitor_of(id) == first {
+                // Settings put away is the corner bead itself (on the first
+                // page, whichever page its drop was on).
+                if self.desk.is_settings(id) {
                     continue;
                 }
                 // Not while shrinking into it or waiting to appear; on its
