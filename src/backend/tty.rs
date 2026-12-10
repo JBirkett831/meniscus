@@ -44,7 +44,10 @@ use smithay::{
     reexports::{
         calloop::EventLoop,
         drm::control::{Device as ControlDevice, ModeFlags, ModeTypeFlags, connector, crtc},
-        input::{Device as InputDevice, DeviceCapability, Libinput},
+        input::{
+            Device as InputDevice, DeviceCapability, Event as LibinputEvent, Libinput,
+            event::{DeviceEvent, EventTrait},
+        },
         rustix::fs::OFlags,
         wayland_server::Display,
     },
@@ -391,18 +394,24 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let input = LibinputInputBackend::new(libinput.clone());
     // Every input device, to apply changed settings to.
     let devices: Rc<RefCell<Vec<InputDevice>>> = Rc::new(RefCell::new(Vec::new()));
+    // The devices libinput found while taking the seat wait in its queue
+    // until its fd wakes (a key press, a touch), so take them now: the login
+    // screen must not wait for someone to touch a key to say it's ready.
+    {
+        let mut queued = libinput.clone();
+        let _ = queued.dispatch();
+        for event in &mut queued {
+            if let LibinputEvent::Device(DeviceEvent::Added(added)) = event {
+                device_added(&mut state, &devices, added.device());
+            }
+        }
+    }
     {
         let devices = devices.clone();
         event_loop
             .handle()
             .insert_source(input, move |event, _, state| match event {
-                InputEvent::DeviceAdded { mut device } => {
-                    configure_device(&mut device, &state.settings);
-                    if device.has_capability(DeviceCapability::Keyboard) {
-                        state.greeter_keyboard_ready();
-                    }
-                    devices.borrow_mut().push(device);
-                }
+                InputEvent::DeviceAdded { device } => device_added(state, &devices, device),
                 InputEvent::DeviceRemoved { device } => {
                     devices.borrow_mut().retain(|d| *d != device);
                 }
@@ -673,6 +682,19 @@ fn read_edid(drm: &DrmDevice, handle: connector::Handle) -> Option<Vec<u8>> {
 
 /// Apply the input settings to one device: touchpads get the touchpad
 /// settings, anything else that points gets the mouse settings.
+fn device_added(
+    state: &mut MeniscusState,
+    devices: &RefCell<Vec<InputDevice>>,
+    mut device: InputDevice,
+) {
+    tracing::info!(name = device.name(), "input device");
+    configure_device(&mut device, &state.settings);
+    if device.has_capability(DeviceCapability::Keyboard) {
+        state.greeter_keyboard_ready();
+    }
+    devices.borrow_mut().push(device);
+}
+
 fn configure_device(device: &mut InputDevice, settings: &Settings) {
     let touchpad = device.config_tap_finger_count() > 0;
     if touchpad {
