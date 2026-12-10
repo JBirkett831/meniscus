@@ -146,6 +146,12 @@ impl MeniscusState {
                 });
             if own_size {
                 toplevel.with_pending_state(|s| s.size = None);
+            } else if let Some(fixed) = crate::shell::fixed_size_of(toplevel.wl_surface()) {
+                // A window of a fixed small size is asked for that size
+                // (its drop is made to fit it).
+                toplevel.with_pending_state(|s| {
+                    s.size = Some((fixed.w as i32, fixed.h as i32).into());
+                });
             }
             toplevel.send_configure();
             return;

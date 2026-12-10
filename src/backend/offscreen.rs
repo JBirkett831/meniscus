@@ -61,8 +61,23 @@ pub struct FakeWindow {
 }
 
 pub const SCENES: &[&str] = &[
-    "one", "sizes", "spread", "puddle", "stack", "wires", "beads", "ring", "fall", "travel",
-    "close", "away", "back", "wheel", "launch", "rise",
+    "one",
+    "sizes",
+    "spread",
+    "puddle",
+    "stack",
+    "wires",
+    "beads",
+    "ring",
+    "fall",
+    "travel",
+    "close",
+    "away",
+    "back",
+    "wheel",
+    "launch",
+    "rise",
+    "rise-small",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -103,8 +118,9 @@ pub fn scene_links(name: &str) -> Links {
             )),
             ..Links::default()
         },
-        // Drop 1 grows out of a point inside drop 0, its wire growing to it.
-        "rise" => Links {
+        // Drop 1 grows out of a point inside drop 0, its wire growing to it
+        // ("rise-small": into a small drop of a fixed-size window).
+        "rise" | "rise-small" => Links {
             wires: vec![(0, 1)],
             motion: Some((
                 1,
@@ -246,6 +262,10 @@ pub fn scene(name: &str, page: Size) -> Option<Vec<FakeWindow>> {
         "fall" | "travel" | "close" | "away" | "back" | "launch" | "rise" => vec![
             at(560.0, 520.0, 520.0, 330.0, 0.80),
             at(1300.0, 560.0, 560.0, 350.0, 0.72),
+        ],
+        "rise-small" => vec![
+            at(560.0, 520.0, 520.0, 330.0, 0.80),
+            at(1200.0, 560.0, 360.0, 360.0, 0.72),
         ],
         "ring" => vec![
             at(1100.0, 420.0, 640.0, 400.0, 0.84),

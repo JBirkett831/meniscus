@@ -528,6 +528,30 @@ fn a_rise_from_beyond_the_window_stays_on_its_edge() {
 }
 
 #[test]
+fn a_fixed_small_window_rises_into_its_small_drop() {
+    let meniscus = Headless::start();
+    let mut client = Client::connect(&meniscus);
+    let (a, mut stream) = opener(&meniscus, &mut client, "small");
+    let from = rise_point(&meniscus.snapshot());
+    send_rise(&meniscus, &mut stream, b"rise 0 100 50\n");
+    let token = client.activation_token(Some(&a.surface));
+    let surface = client.compositor.create_surface(&client.qh, ());
+    let xdg = client.wm_base.get_xdg_surface(&surface, &client.qh, ());
+    let t = xdg.get_toplevel(&client.qh, ());
+    t.set_min_size(360, 360);
+    t.set_max_size(360, 360);
+    surface.commit();
+    client.roundtrip();
+    client.activate(&token, &surface);
+    client.attach_buffer(&surface, 360, 360);
+    let snap = eventually(&meniscus, |s| s.page.drop(B).is_some());
+    assert_eq!(kind_of(&meniscus, B), Some(MotionKind::Rise { from }));
+    // The bead grows into the small drop, not a standard one.
+    let d = snap.page.drop(B).unwrap();
+    assert_eq!(d.content, meniscus::model::Size::new(360.0, 360.0));
+}
+
+#[test]
 fn only_an_apps_newest_rise_is_kept() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);

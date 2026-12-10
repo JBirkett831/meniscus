@@ -33,6 +33,21 @@ pub fn layout_size(aspect: f64, page: Size, min: Size, max: Size) -> Size {
     )
 }
 
+/// Fixed sizes up to this (logical px, each side) get a drop of their own size.
+pub const FIXED_SIZE_MAX: f64 = 640.0;
+
+/// The size of a window that asks for a fixed small size (`min` = `max`,
+/// both sides non-zero and at most `FIXED_SIZE_MAX`): its drop and its
+/// first configure are that size. Gadgets and prompts keep their own rules.
+pub fn fixed_size(app_id: Option<&str>, min: Size, max: Size) -> Option<Size> {
+    use super::bindings::{is_gadget, is_prompt};
+    if app_id.is_some_and(|a| is_gadget(a) || is_prompt(a)) {
+        return None;
+    }
+    let small = |v: f64| v > 0.0 && v <= FIXED_SIZE_MAX;
+    (min == max && small(min.w) && small(min.h)).then_some(min)
+}
+
 /// How much an app drawn at `app` is scaled to show in `content` (the
 /// whole app shows; the ratio is the same both ways). Within a pixel of the
 /// app's own size it is exactly 1, so puddles and full screens stay sharp.
@@ -155,5 +170,26 @@ mod tests {
             follow_app(Size::new(600.0, 400.0), Size::new(1200.0, 1200.0)),
             Size::new(600.0, 600.0)
         );
+    }
+
+    #[test]
+    fn a_window_asking_for_a_small_fixed_size_gets_that_size() {
+        let s = |w, h| Size::new(w, h);
+        let fixed = s(360.0, 360.0);
+        assert_eq!(fixed_size(Some("safnet"), fixed, fixed), Some(fixed));
+        assert_eq!(fixed_size(None, fixed, fixed), Some(fixed));
+        assert_eq!(
+            fixed_size(None, s(640.0, 200.0), s(640.0, 200.0)),
+            Some(s(640.0, 200.0))
+        );
+        // Not fixed, unset, or too big: the standard size.
+        assert_eq!(fixed_size(None, s(200.0, 200.0), s(360.0, 360.0)), None);
+        assert_eq!(fixed_size(None, NONE, NONE), None);
+        assert_eq!(fixed_size(None, s(360.0, 0.0), s(360.0, 0.0)), None);
+        assert_eq!(fixed_size(None, s(800.0, 800.0), s(800.0, 800.0)), None);
+        assert_eq!(fixed_size(None, s(641.0, 300.0), s(641.0, 300.0)), None);
+        // Gadgets and prompts keep their own rules.
+        assert_eq!(fixed_size(Some("safyre-battery"), fixed, fixed), None);
+        assert_eq!(fixed_size(Some("safyre-polkit-agent"), fixed, fixed), None);
     }
 }

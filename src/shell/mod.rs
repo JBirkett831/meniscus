@@ -1072,8 +1072,12 @@ impl MeniscusState {
         }
         tracing::info!(?id, ?app_id, w = geo.size.w, h = geo.size.h, "window shown");
         let pointer = from_spoint(self.input.pointer);
-        self.desk
-            .add(id, Size::new(geo.size.w as f64, geo.size.h as f64), pointer);
+        // A window of a fixed small size gets a drop of that size.
+        let size = window
+            .toplevel()
+            .and_then(|t| fixed_size_of(t.wl_surface()))
+            .unwrap_or(Size::new(geo.size.w as f64, geo.size.h as f64));
+        self.desk.add(id, size, pointer);
         self.windows.push((id, window));
         let prompt = app_id.as_deref().is_some_and(is_prompt);
         if !prompt {
@@ -1252,6 +1256,22 @@ fn set_mode(output: &Output, (w, h): (i32, i32), scale: f64) {
         None,
     );
     output.set_preferred(mode);
+}
+
+/// The fixed small size the toplevel on `surface` asks for, if it does (see
+/// `view::fixed_size`), from its last committed min and max size.
+pub(crate) fn fixed_size_of(surface: &WlSurface) -> Option<Size> {
+    let (app_id, min, max) = with_states(surface, |states| {
+        let app_id = states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|d| d.lock().ok().and_then(|d| d.app_id.clone()));
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let current = cached.current();
+        (app_id, current.min_size, current.max_size)
+    });
+    let size = |s: smithay::utils::Size<i32, Logical>| Size::new(s.w as f64, s.h as f64);
+    view::fixed_size(app_id.as_deref(), size(min), size(max))
 }
 
 /// Used when an app doesn't say how small it can go.
