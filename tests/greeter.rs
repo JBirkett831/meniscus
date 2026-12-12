@@ -334,10 +334,12 @@ fn first_run_imports_regreet_and_saves_its_own() {
 }
 
 #[test]
-fn nobody_to_log_in_is_an_error_and_never_ready() {
+fn no_people_and_no_sessions_is_an_error_and_never_ready() {
+    // (No people but a session is first-start setup: see shell::greeter::setup.)
     let passwd = "root:x:0:0:root:/root:/bin/bash\n\
         greetd:x:974:974:greetd daemon:/var/lib/greetd:/usr/sbin/nologin\n";
     let s = Setup::new("nobody", passwd, FakeOptions::default());
+    std::fs::remove_dir_all(s.file("sessions")).unwrap();
     let err = Headless::start_greeter(s.options()).err();
     assert_eq!(err.as_deref(), Some("no users or sessions to log in to"));
     assert_eq!(s.ready(), "");
