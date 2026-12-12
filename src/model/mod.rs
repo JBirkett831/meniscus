@@ -14,6 +14,7 @@ pub mod outputs;
 pub mod ring;
 pub mod screenshot;
 pub mod settings;
+pub mod setup;
 pub mod shape;
 pub mod shape_feed;
 pub mod signal;
