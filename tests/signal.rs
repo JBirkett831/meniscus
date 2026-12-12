@@ -367,7 +367,7 @@ fn clicking_a_bead_brings_its_drop_back() {
 }
 
 #[test]
-fn a_bead_covers_whatever_is_under_it() {
+fn a_drop_over_an_unwired_bead_covers_it() {
     let meniscus = Headless::start();
     let mut client = Client::connect(&meniscus);
     let _seat = client.bind_seat();
@@ -391,17 +391,17 @@ fn a_bead_covers_whatever_is_under_it() {
         Some((A, meniscus::model::Region::Content)),
         "the test needs A's app under the bead"
     );
-    // Over the bead, A's app doesn't get the pointer; a click restores B.
+    // B hangs from no drop, so its bead is beneath every drop: over it, A's
+    // app gets the pointer and the click, and B stays away.
     meniscus.pointer_motion(bead.x + 1.0, bead.y);
     client.roundtrip();
-    assert_ne!(client.state.pointer_focus, Some(a.surface.id()));
+    assert_eq!(client.state.pointer_focus, Some(a.surface.id()));
     client.state.buttons.clear();
     meniscus.pointer_button(BTN_LEFT, true);
     meniscus.pointer_button(BTN_LEFT, false);
-    let snap = eventually(&meniscus, |s| !s.page.is_away(B));
-    assert_eq!(snap.page.focused(), Some(B));
     client.roundtrip();
-    assert!(client.state.buttons.is_empty());
+    assert!(!client.state.buttons.is_empty());
+    assert!(meniscus.snapshot().page.is_away(B));
 }
 
 #[test]
