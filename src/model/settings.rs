@@ -5,6 +5,8 @@
 
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
+use super::system_keyboard::SystemLayout;
+
 /// A monitor mode: `WxH@refresh` with the refresh in mHz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Mode {
@@ -136,6 +138,22 @@ impl Keyboard {
             self.variants.join(","),
             (!self.options.is_empty()).then(|| self.options.clone()),
         )
+    }
+
+    /// Like `xkb`, but with no layouts of the owner's own the system's layout
+    /// is used, and with neither, xkb's default.
+    pub fn xkb_with(&self, system: Option<&SystemLayout>) -> (String, String, Option<String>) {
+        if !self.layouts.is_empty() {
+            return self.xkb();
+        }
+        match system {
+            Some(s) => (
+                s.layouts.join(","),
+                s.variants.join(","),
+                (!s.options.is_empty()).then(|| s.options.clone()),
+            ),
+            None => (String::new(), String::new(), None),
+        }
     }
 }
 
@@ -918,6 +936,31 @@ x = 1
         let (after, w) = Settings::parse("[power\nlock_after = ", &before);
         assert_eq!(after, before);
         assert_eq!(w.len(), 1);
+    }
+
+    #[test]
+    fn xkb_with_prefers_the_owner_then_the_system() {
+        let system = SystemLayout {
+            layouts: vec!["us".into(), "de".into()],
+            variants: vec!["".into(), "nodeadkeys".into()],
+            options: "grp:alt_shift_toggle".into(),
+            model: String::new(),
+        };
+        let (mut s, _) = parse("");
+        assert_eq!(s.keyboard.xkb_with(None), ("".into(), "".into(), None));
+        assert_eq!(
+            s.keyboard.xkb_with(Some(&system)),
+            (
+                "us,de".into(),
+                ",nodeadkeys".into(),
+                Some("grp:alt_shift_toggle".into())
+            )
+        );
+        s.keyboard.layouts = vec!["fr".into()];
+        assert_eq!(
+            s.keyboard.xkb_with(Some(&system)),
+            ("fr".into(), "".into(), None)
+        );
     }
 
     #[test]

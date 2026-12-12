@@ -18,6 +18,7 @@ pub mod setup;
 pub mod shape;
 pub mod shape_feed;
 pub mod signal;
+pub mod system_keyboard;
 pub mod view;
 
 pub use drop::{Drop, Region, surface_to_page};

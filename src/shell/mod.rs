@@ -228,6 +228,8 @@ pub struct MeniscusState {
     pub(crate) motion_socket_file: Option<motion_socket::SocketFile>,
     /// The owner's settings (settings.toml), and the file they come from.
     pub settings: crate::model::settings::Settings,
+    /// The installer's keyboard layout, read once at start.
+    pub(crate) system_keyboard: Option<crate::model::system_keyboard::SystemLayout>,
     pub(crate) settings_file: Option<settings::Watched>,
     /// Goes up when the monitor or input settings change, for the backend.
     pub settings_version: u64,
@@ -287,7 +289,28 @@ impl MeniscusState {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(XkbConfig::default(), 400, 30)?;
+        // No layout of the owner's yet: the system's (setup, login and lock
+        // type passwords the same way).
+        let system_keyboard = crate::model::system_keyboard::system_layout();
+        let (layout, variant, options) = crate::model::settings::Settings::default()
+            .keyboard
+            .xkb_with(system_keyboard.as_ref());
+        let xkb = XkbConfig {
+            layout: &layout,
+            variant: &variant,
+            options,
+            ..XkbConfig::default()
+        };
+        let initial = seat.add_keyboard(xkb, 400, 30);
+        if let Err(err) = initial {
+            tracing::warn!(
+                ?err,
+                layout,
+                variant,
+                "xkb can't make the system keyboard layout; using the default"
+            );
+            seat.add_keyboard(XkbConfig::default(), 400, 30)?;
+        }
         seat.add_pointer();
 
         let output = Output::new(
@@ -411,6 +434,7 @@ impl MeniscusState {
             motion_subscribers: Vec::new(),
             motion_socket_file: None,
             settings: crate::model::settings::Settings::default(),
+            system_keyboard,
             settings_file: None,
             settings_version: 0,
             idle_helper: None,

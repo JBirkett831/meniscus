@@ -143,10 +143,11 @@ impl MeniscusState {
         }
         tracing::info!("settings changed");
         let (k, was) = (&new.keyboard, &old.keyboard);
-        if (&k.layouts, &k.variants, &k.options) != (&was.layouts, &was.variants, &was.options)
+        let wanted = k.xkb_with(self.system_keyboard.as_ref());
+        if wanted != was.xkb_with(self.system_keyboard.as_ref())
             && let Some(keyboard) = self.seat.get_keyboard()
         {
-            let (layout, variant, options) = k.xkb();
+            let (layout, variant, options) = wanted;
             let config = XkbConfig {
                 layout: &layout,
                 variant: &variant,
