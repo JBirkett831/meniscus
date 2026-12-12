@@ -119,11 +119,14 @@ fn ask_helper<S: Read + Write>(mut conn: S, request: &SetupRequest) -> io::Resul
 }
 
 /// `--text`: ask, send, repeat until the account is made. Returns the exit
-/// status: 0 once `Created`, 1 if input ends or the helper is unreachable.
+/// status: 0 once `Created` (or, after a refusal, once `someone_has_an_account`
+/// says an account was made elsewhere), 1 if input ends or the helper is
+/// unreachable.
 pub fn run_text<S: Read + Write>(
     keys: &mut dyn Ask,
     out: &mut dyn Write,
     connect: &mut dyn FnMut() -> io::Result<S>,
+    someone_has_an_account: &mut dyn FnMut() -> bool,
 ) -> i32 {
     loop {
         prompt(out, "your name");
@@ -152,6 +155,7 @@ pub fn run_text<S: Read + Write>(
         }
         match answer {
             Ok(SetupResponse::Created { .. }) => return 0,
+            Ok(_) if someone_has_an_account() => return 0,
             Ok(_) => shake(out),
             Err(_) => return 1,
         }
@@ -202,6 +206,14 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn go<S: Read + Write>(
+        keys: &mut dyn Ask,
+        out: &mut dyn Write,
+        connect: &mut dyn FnMut() -> io::Result<S>,
+    ) -> i32 {
+        run_text(keys, out, connect, &mut || false)
     }
 
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n\
@@ -265,7 +277,7 @@ mod tests {
     fn valid_input_is_created_and_nothing_else_is_printed() {
         let (_d, sock, t) = helper(vec![created()]);
         let mut out = Vec::new();
-        let code = run_text(&mut script(&["Ada", "pw"]), &mut out, &mut || {
+        let code = go(&mut script(&["Ada", "pw"]), &mut out, &mut || {
             connect(&sock)
         });
         assert_eq!(code, 0);
@@ -284,7 +296,7 @@ mod tests {
     fn refused_rings_and_asks_again_from_the_name() {
         let (_d, sock, t) = helper(vec![SetupResponse::Refused { why: "no".into() }, created()]);
         let mut out = Vec::new();
-        let code = run_text(
+        let code = go(
             &mut script(&["Ada", "secret1", "Ada", "secret2"]),
             &mut out,
             &mut || connect(&sock),
@@ -297,11 +309,30 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_with_someone_already_there_exits_0_at_once() {
+        let (_d, sock, t) = helper(vec![SetupResponse::Refused { why: "no".into() }]);
+        let dir = TempDir::new("pw");
+        let pw = dir.join("passwd");
+        std::fs::write(&pw, PASSWD).unwrap();
+        let mut out = Vec::new();
+        let code = run_text(
+            &mut script(&["Ada", "pw", "Ada", "pw"]),
+            &mut out,
+            &mut || connect(&sock),
+            &mut || count_people(&std::fs::read_to_string(&pw).unwrap(), "") > 0,
+        );
+        assert_eq!(code, 0);
+        // No bell, no second round.
+        assert_eq!(String::from_utf8(out).unwrap(), "your name: password: ");
+        assert_eq!(t.join().unwrap().len(), 1);
+    }
+
+    #[test]
     fn bad_input_rings_without_asking_the_helper() {
         let mut out = Vec::new();
         let mut never = || -> io::Result<UnixStream> { panic!("must not connect") };
         // 123 has no letter; then an empty password; then end of input.
-        let code = run_text(&mut script(&["123", "pw", "Ada", ""]), &mut out, &mut never);
+        let code = go(&mut script(&["123", "pw", "Ada", ""]), &mut out, &mut never);
         assert_eq!(code, 1);
         assert_eq!(
             String::from_utf8(out).unwrap(),
@@ -312,7 +343,7 @@ mod tests {
     #[test]
     fn no_helper_exits_1_at_once() {
         let mut out = Vec::new();
-        let code = run_text(
+        let code = go(
             &mut script(&["Ada", "pw", "Ada", "pw"]),
             &mut out,
             &mut || connect("/no/such/socket"),
@@ -329,7 +360,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let t = std::thread::spawn(move || drop(listener.accept()));
         let mut out = Vec::new();
-        let code = run_text(&mut script(&["Ada", "pw"]), &mut out, &mut || {
+        let code = go(&mut script(&["Ada", "pw"]), &mut out, &mut || {
             connect(path.to_str().unwrap())
         });
         t.join().unwrap();
@@ -340,7 +371,7 @@ mod tests {
     fn end_of_input_exits_1() {
         let mut out = Vec::new();
         let mut never = || -> io::Result<UnixStream> { panic!("must not connect") };
-        assert_eq!(run_text(&mut script(&[]), &mut out, &mut never), 1);
-        assert_eq!(run_text(&mut script(&["Ada"]), &mut out, &mut never), 1);
+        assert_eq!(go(&mut script(&[]), &mut out, &mut never), 1);
+        assert_eq!(go(&mut script(&["Ada"]), &mut out, &mut never), 1);
     }
 }

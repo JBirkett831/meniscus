@@ -41,8 +41,8 @@ fn main() {
             Some(passwd) => people(passwd.unwrap_or("/etc/passwd")),
             None => usage(),
         },
-        [mode, rest @ ..] if mode == "--text" => match option(rest, "--socket") {
-            Some(socket) => text(socket.unwrap_or(SOCKET)),
+        [mode, rest @ ..] if mode == "--text" => match text_options(rest) {
+            Some((socket, passwd)) => text(socket, passwd),
             None => usage(),
         },
         _ => usage(),
@@ -64,6 +64,20 @@ fn option<'a>(rest: &'a [String], flag: &str) -> Option<Option<&'a str>> {
     }
 }
 
+/// `--text` takes `--socket PATH` and `--passwd PATH` (both for tests), in any order.
+fn text_options(mut rest: &[String]) -> Option<(&str, &str)> {
+    let (mut socket, mut passwd) = (SOCKET, "/etc/passwd");
+    while let [flag, value, tail @ ..] = rest {
+        match flag.as_str() {
+            "--socket" => socket = value,
+            "--passwd" => passwd = value,
+            _ => return None,
+        }
+        rest = tail;
+    }
+    rest.is_empty().then_some((socket, passwd))
+}
+
 /// `--people`: print how many people accounts there are. Anything that goes
 /// wrong is a non-zero exit, so the login wrapper never mistakes it for zero.
 fn people(passwd: &str) -> i32 {
@@ -77,10 +91,17 @@ fn people(passwd: &str) -> i32 {
 }
 
 /// `--text`: ask for the first account on the terminal (runs as greetd).
-fn text(socket: &str) -> i32 {
-    text::run_text(&mut text::Keyboard, &mut std::io::stdout(), &mut || {
-        text::connect(socket)
-    })
+fn text(socket: &str, passwd: &str) -> i32 {
+    text::run_text(
+        &mut text::Keyboard,
+        &mut std::io::stdout(),
+        &mut || text::connect(socket),
+        // After a refusal: has someone made an account elsewhere meanwhile?
+        &mut || {
+            let mut count = Vec::new();
+            text::people(passwd, "/etc/login.defs", &mut count).is_ok() && count != b"0\n"
+        },
+    )
 }
 
 /// Take the listening socket systemd passed as fd 3.
