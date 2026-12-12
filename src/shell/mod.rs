@@ -731,7 +731,8 @@ impl MeniscusState {
         {
             return None;
         }
-        // Beads sit on top of everything (but a full screen drop hides them).
+        // A bead not hidden by a drop above the one it hangs from (and no
+        // full screen drop) takes the pointer.
         if !self.desk.covered_at(p) && self.desk.bead_at(p).is_some() {
             return None;
         }

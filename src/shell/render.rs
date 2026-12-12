@@ -608,7 +608,13 @@ impl MeniscusState {
                 }
             }
         }
-        // Then beads (on the page, so hidden under a full drop).
+        // Then beads (on the page, so hidden under a full drop). The corner
+        // bead is above the drops; every other bead sits just above the drop
+        // it hangs from (beneath all drops if none), so drops in front of
+        // that one cover it.
+        let mut hung: std::collections::HashMap<WindowId, Vec<MeniscusElement>> =
+            std::collections::HashMap::new();
+        let mut loose = Vec::new();
         if let (Some(shaders), None, None) = (&shaders, cover, only) {
             // The name of the put-away app under the pointer, above its bead.
             if let Some((id, label)) = &self.bead_hover
@@ -659,6 +665,10 @@ impl MeniscusState {
                 // Not while shrinking into it or waiting to appear; on its
                 // way out of its drop while appearing.
                 if let Some(p) = self.bead_shown_at(id) {
+                    let elements = match self.desk.bead_anchor(id) {
+                        Some(a) => hung.entry(a).or_default(),
+                        None => &mut loose,
+                    };
                     elements.push(MeniscusElement::Shader(shaders.bead(at(p), 1.0, scale)));
                     if let Some(backdrop) = &backdrop {
                         elements.push(MeniscusElement::Frost(shaders.bead_frost(
@@ -678,6 +688,9 @@ impl MeniscusState {
         for id in self.desk.windows_bottom_to_top().into_iter().rev() {
             if only.is_some_and(|only| only != id) {
                 continue;
+            }
+            if let Some(beads) = hung.remove(&id) {
+                elements.extend(beads);
             }
             let (Some(window), Some(loc), Some(drop), Some(page)) = (
                 self.window(id).cloned(),
@@ -795,6 +808,8 @@ impl MeniscusState {
             }
         }
         if cover.is_none() {
+            elements.extend(hung.into_values().flatten());
+            elements.extend(loose);
             elements.extend(page_elements);
         }
         elements

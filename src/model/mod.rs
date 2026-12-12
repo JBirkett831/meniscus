@@ -681,17 +681,24 @@ impl Page {
         self.signal.partners(id).find(|&p| self.index(p).is_some())
     }
 
-    /// The bead under a point.
+    /// The bead under a point. A bead sits just above the drop it hangs
+    /// from (beneath every drop if it hangs from none), so a drop higher up
+    /// hides it.
     pub fn bead_at(&self, p: Point) -> Option<WindowId> {
+        let top = self.region_at(p).and_then(|(id, _)| self.index(id));
         self.away.iter().rev().find_map(|e| {
             let hit = if e.settings {
                 CORNER_BEAD_HIT
             } else {
                 BEAD_HIT
             };
-            self.bead_position(e.id)
-                .is_some_and(|b| ((b.x - p.x).powi(2) + (b.y - p.y).powi(2)).sqrt() <= hit)
-                .then_some(e.id)
+            let level = self.bead_anchor(e.id).and_then(|a| self.index(a));
+            let hidden = !e.settings && top.is_some_and(|t| level.is_none_or(|l| t > l));
+            (!hidden
+                && self
+                    .bead_position(e.id)
+                    .is_some_and(|b| ((b.x - p.x).powi(2) + (b.y - p.y).powi(2)).sqrt() <= hit))
+            .then_some(e.id)
         })
     }
 
@@ -1434,6 +1441,23 @@ mod tests {
         assert!(page.link(WindowId(1), WindowId(2), WireKind::Opened));
         page.set_settings(WindowId(2));
         assert!(page.wire_paths().is_empty());
+    }
+
+    #[test]
+    fn a_bead_hides_under_drops_above_the_one_it_hangs_from() {
+        let mut page = three();
+        assert!(page.link(WindowId(1), WindowId(2), WireKind::Opened));
+        page.put_away(WindowId(2));
+        let b = page.bead_position(WindowId(2)).unwrap();
+        assert_eq!(page.bead_at(b), Some(WindowId(2)));
+        // Drop 3 comes over the bead, on top: it hides the bead.
+        let over = page.drop(WindowId(3)).unwrap().at(b);
+        page.place(WindowId(3), over);
+        assert_eq!(page.window_at(b), Some(WindowId(3)));
+        assert_eq!(page.bead_at(b), None);
+        // Its own drop comes to the front: the bead is in front again.
+        page.raise(WindowId(1));
+        assert_eq!(page.bead_at(b), Some(WindowId(2)));
     }
 
     #[test]
