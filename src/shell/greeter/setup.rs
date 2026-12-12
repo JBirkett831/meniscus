@@ -21,7 +21,7 @@ use crate::{
             Effect, Greeter, flow::Key, flow::wipe, press_power, sessions::Session, users::User,
         },
         setup::{
-            flow::{Setup, SetupEffect},
+            flow::{Setup, SetupEffect, Stage},
             look,
             protocol::{SetupRequest, SetupResponse, decode_response},
         },
@@ -216,6 +216,26 @@ impl MeniscusState {
         };
         match reply {
             SetupReply::Response(r) => {
+                // A refused account may mean someone made one meanwhile
+                // (elsewhere): then setup is over, show the login screen.
+                if matches!(s.setup.stage, Stage::Creating)
+                    && matches!(r, SetupResponse::Refused { .. })
+                    && let Some(g) = self.greeter.as_ref()
+                {
+                    let users = read_users(&g.paths);
+                    if !users.is_empty() {
+                        tracing::info!(
+                            people = users.len(),
+                            "someone has an account now: showing the login screen"
+                        );
+                        self.setup_to_login_screen(users, "no one to log in");
+                        self.needs_redraw = true;
+                        return;
+                    }
+                }
+                let Some(s) = self.setup_mode() else {
+                    return;
+                };
                 let fx = s.setup.reply(r, now);
                 self.setup_effects(fx);
             }
@@ -317,16 +337,7 @@ impl MeniscusState {
                 people = users.len(),
                 "the new account isn't in the user list: showing the login screen"
             );
-            match Greeter::new(users, sessions, &g.remembered) {
-                Some(mut greeter) => {
-                    greeter.clock = clock;
-                    g.greeter = greeter;
-                    g.setup = None;
-                    self.needs_redraw = true;
-                }
-                None => self.greeter_fail("the new account can't be found"),
-            }
-            return;
+            return self.setup_to_login_screen(users, "the new account can't be found");
         };
         // `login_now` wipes the password once the flow has its copy.
         match Greeter::login_now(user, sessions, password) {
@@ -338,6 +349,26 @@ impl MeniscusState {
                 self.greeter_effects(fx);
             }
             None => self.greeter_fail("no session to log in to"),
+        }
+    }
+
+    /// Setup ends (its secrets are wiped as it drops): the normal login
+    /// screen shows `users`. If there is no login screen to show, the
+    /// greeter fails with `why`.
+    fn setup_to_login_screen(&mut self, users: Vec<User>, why: &str) {
+        let Some(g) = self.greeter.as_mut() else {
+            return;
+        };
+        let sessions = g.greeter.sessions.clone();
+        let clock = g.greeter.clock.clone();
+        match Greeter::new(users, sessions, &g.remembered) {
+            Some(mut greeter) => {
+                greeter.clock = clock;
+                g.greeter = greeter;
+                g.setup = None;
+                self.needs_redraw = true;
+            }
+            None => self.greeter_fail(why),
         }
     }
 }
@@ -558,6 +589,21 @@ mod tests {
         /// A helper that is online, and makes accounts by adding `adds`
         /// to passwd and answering `account`.
         fn helper(&self, adds: &'static str, account: &'static str) -> std::thread::JoinHandle<()> {
+            self.helper_answering(
+                adds,
+                SetupResponse::Created {
+                    account: account.into(),
+                },
+            )
+        }
+
+        /// A helper that is online, and on an account request adds `adds`
+        /// to passwd and gives `created` (it stops after a `Created`).
+        fn helper_answering(
+            &self,
+            adds: &'static str,
+            created: SetupResponse,
+        ) -> std::thread::JoinHandle<()> {
             let listener =
                 std::os::unix::net::UnixListener::bind(self.dir.join("setup.sock")).unwrap();
             let passwd = self.dir.join("passwd");
@@ -572,9 +618,7 @@ mod tests {
                         SetupRequest::CreateAccount { .. } => {
                             let text = std::fs::read_to_string(&passwd).unwrap();
                             std::fs::write(&passwd, format!("{text}{adds}")).unwrap();
-                            SetupResponse::Created {
-                                account: account.into(),
-                            }
+                            created.clone()
                         }
                         _ => SetupResponse::Refused { why: "no".into() },
                     };
@@ -700,6 +744,52 @@ mod tests {
         assert!(!m.stopped());
         assert!(s.greetd_log().is_empty());
         helper.join().unwrap();
+    }
+
+    #[test]
+    fn an_account_made_elsewhere_during_setup_shows_the_login_screen() {
+        let s = Screen::new("made-elsewhere");
+        // The helper refuses (someone exists now): bob was made meanwhile.
+        let helper = s.helper_answering(
+            "bob:x:1001:1001:Bob:/home/bob:/bin/bash\n",
+            SetupResponse::Refused {
+                why: "setup is done".into(),
+            },
+        );
+        let m = s.start();
+        assert!(wait_for(2000, || setup_of(&m).is_some_and(|x| x.stage == "name")));
+        type_text(&m, "ada\nhunter2\n");
+        assert!(
+            wait_for(2000, || setup_of(&m).is_none()),
+            "still in setup: {:?}",
+            setup_of(&m)
+        );
+        let g = m.snapshot().greeter.unwrap();
+        assert_eq!(g.users, ["bob"]);
+        assert_eq!((g.phase.as_str(), g.typed), ("typing", 0));
+        assert!(!m.stopped());
+        assert!(s.greetd_log().is_empty());
+        drop(m);
+        helper.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_account_with_still_no_one_shakes_and_stays_in_setup() {
+        let s = Screen::new("refused-nobody");
+        // A refusal for some other reason: passwd is unchanged.
+        let _helper = s.helper_answering(
+            "",
+            SetupResponse::Refused {
+                why: "useradd failed".into(),
+            },
+        );
+        let m = s.start();
+        assert!(wait_for(2000, || setup_of(&m).is_some_and(|x| x.stage == "name")));
+        m.set_clock(1_000_000);
+        type_text(&m, "ada\nhunter2\n");
+        assert!(wait_for(2000, || setup_of(&m)
+            .is_some_and(|x| x.stage == "name" && x.shaking)));
+        assert!(s.greetd_log().is_empty());
     }
 
     #[test]
