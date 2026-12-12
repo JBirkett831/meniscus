@@ -16,6 +16,7 @@ use smithay::{
         pointer::{CursorImageStatus, Focus},
     },
     reexports::{
+        calloop::Interest,
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         wayland_server::{
             Client, Resource,
@@ -27,10 +28,11 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface,
+            with_states,
         },
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
         fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
         selection::{
@@ -66,6 +68,45 @@ impl CompositorHandler for MeniscusState {
             .get_data::<ClientState>()
             .expect("every client is created with ClientState")
             .compositor_state
+    }
+
+    /// A new surface: hold each commit that brings a GPU (dmabuf) buffer
+    /// until the app's GPU has finished drawing into it. Shown earlier, the
+    /// buffer can still be blank or garbage (WebKit's pages flashed white
+    /// between an animated GIF's frames, magenta in new tabs).
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            let dmabuf = with_states(surface, |data| {
+                match data
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .pending()
+                    .buffer
+                    .as_ref()
+                {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                    _ => None,
+                }
+            });
+            let Some(dmabuf) = dmabuf else { return };
+            // Err: already drawn, nothing to wait for.
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+                return;
+            };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            let inserted = state.loop_handle.insert_source(source, move |_, _, state| {
+                let dh = state.dh.clone();
+                state
+                    .client_compositor_state(&client)
+                    .blocker_cleared(state, &dh);
+                Ok(())
+            });
+            if inserted.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
