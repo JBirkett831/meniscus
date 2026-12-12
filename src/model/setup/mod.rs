@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod flow;
+pub mod look;
 pub mod protocol;
 
 pub use account::{RESERVED, account_name, valid_display, valid_password};

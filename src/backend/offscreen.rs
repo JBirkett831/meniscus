@@ -78,6 +78,13 @@ pub const SCENES: &[&str] = &[
     "launch",
     "rise",
     "rise-small",
+    // The login screen and the first-start setup (see `render_setup`).
+    "login",
+    "setup-name",
+    "setup-typed",
+    "setup-shake",
+    "setup-wifi",
+    "setup-join",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -429,7 +436,82 @@ pub fn screenshot(
     at: u64,
     out: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(r) = login_scene(scene_name, scale, at, out) {
+        return r;
+    }
     let (w, h, pixels) = render_scene(scene_name, scale, at)?;
+    write_png(out, w, h, &pixels)
+}
+
+/// The login screen and setup scenes; `None` for any other name.
+fn login_scene(
+    name: &str,
+    scale: f64,
+    at: u64,
+    out: &Path,
+) -> Option<Result<(), Box<dyn std::error::Error>>> {
+    use crate::model::setup::protocol::Network;
+    let net = |ssid: &str, secured: bool, signal: u8| Network {
+        ssid: ssid.into(),
+        secured,
+        signal,
+    };
+    let networks = || {
+        vec![
+            net("Neighbour", true, 48),
+            net("Home-5G", true, 92),
+            net("Cafe Lumen", false, 70),
+            net("Library", false, 31),
+            net("BT-Hub-7F21", true, 22),
+        ]
+    };
+    let setup = |keys: &str, online: bool, networks: Vec<Network>| {
+        render_setup(keys, online, networks, out, scale, at).map_err(Into::into)
+    };
+    Some(match name {
+        "login" => render_login(out, scale),
+        "setup-name" => setup("", true, vec![]),
+        "setup-typed" => setup("Ada Lovelace\nhunter2", true, vec![]),
+        // An empty password: the password field shakes (`--at` ms in).
+        "setup-shake" => setup("Ada Lovelace\n\n", true, vec![]),
+        "setup-wifi" => setup("", false, networks()),
+        "setup-join" => setup("{net0}sunflower", false, networks()),
+        _ => return None,
+    })
+}
+
+/// The login screen as the owner sees it on a fresh machine: one person,
+/// the Safyre session, nothing typed. No greetd here: the drawing doesn't
+/// need one.
+fn render_login(out: &Path, scale: f64) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("meniscus-login-scene-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sessions"))?;
+    std::fs::write(
+        dir.join("passwd"),
+        "safyre:x:1000:1000:Safyre:/home/safyre:/bin/bash\n",
+    )?;
+    std::fs::write(dir.join("login.defs"), "UID_MIN 1000\nUID_MAX 60000\n")?;
+    std::fs::write(
+        dir.join("sessions/safyre.desktop"),
+        "[Desktop Entry]\nName=Safyre\nExec=safyre-session\nType=Application\n",
+    )?;
+    let o = GreeterOptions {
+        paths: GreeterPaths {
+            passwd: dir.join("passwd"),
+            login_defs: dir.join("login.defs"),
+            session_dirs: vec![dir.join("sessions")],
+            state: dir.join("state.toml"),
+            regreet_state: dir.join("regreet.toml"),
+            config: dir.join("greeter.toml"),
+            wallpaper: GreeterPaths::system().wallpaper,
+        },
+        greetd_sock: dir.join("no-greetd"),
+        ready: None,
+        hardware: false,
+    };
+    let result = render_greeter(o, "", scale);
+    let _ = std::fs::remove_dir_all(&dir);
+    let (w, h, pixels) = result?;
     write_png(out, w, h, &pixels)
 }
 
@@ -614,6 +696,140 @@ pub fn render_greeter(
     let pixels = renderer.map_texture(&mapping)?.to_vec();
     state.stop_greeter();
     Ok((w as u32, h as u32, pixels))
+}
+
+/// One step of a setup scene's script: see `render_setup`.
+enum SetupStep {
+    Key(crate::model::greeter::flow::Key),
+    Click(crate::model::setup::flow::SetupTarget),
+}
+
+/// `keys` as steps: characters are typed, `\n` (or a backslash and `n`) is
+/// Enter, `\t` Tab, and `{eye}`, `{finish}`, `{notnow}`, `{name}`,
+/// `{password}` and `{netN}` click those things.
+fn setup_steps(keys: &str) -> Result<Vec<SetupStep>, String> {
+    use crate::model::greeter::flow::Key;
+    use crate::model::setup::flow::{Field, SetupTarget};
+    let mut steps = Vec::new();
+    let mut chars = keys.chars().peekable();
+    while let Some(c) = chars.next() {
+        steps.push(match c {
+            '\n' => SetupStep::Key(Key::Enter),
+            '\t' => SetupStep::Key(Key::Tab),
+            '\\' if chars.peek() == Some(&'n') => {
+                chars.next();
+                SetupStep::Key(Key::Enter)
+            }
+            '{' => {
+                let word: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                SetupStep::Click(match word.as_str() {
+                    "eye" => SetupTarget::Eye,
+                    "finish" => SetupTarget::Finish,
+                    "notnow" => SetupTarget::NotNow,
+                    "name" => SetupTarget::Field(Field::Name),
+                    "password" => SetupTarget::Field(Field::Password),
+                    w => match w.strip_prefix("net").and_then(|n| n.parse().ok()) {
+                        Some(i) => SetupTarget::Network(i),
+                        None => return Err(format!("unknown setup click {{{w}}}")),
+                    },
+                })
+            }
+            c => SetupStep::Key(Key::Char(c)),
+        });
+    }
+    Ok(steps)
+}
+
+/// Draw the first-start setup once, offscreen, to `out`. A stand-in helper
+/// answers in-process (no socket): the machine is `online` or sees
+/// `networks`, every Wi-Fi password is refused, and accounts are made. The
+/// helper answers at 0 ms, `keys` (see `setup_steps`) are typed at 5 s, and
+/// the picture is taken `at` ms after that, on a 1920 x 1080 page at
+/// `scale`.
+pub fn render_setup(
+    keys: &str,
+    online: bool,
+    networks: Vec<crate::model::setup::protocol::Network>,
+    out: &Path,
+    scale: f64,
+    at: u64,
+) -> Result<(), String> {
+    use crate::model::setup::{
+        account_name,
+        flow::{Setup, SetupEffect},
+        protocol::{SetupRequest, SetupResponse},
+    };
+    const KEYS_AT: u64 = 5000;
+    let steps = setup_steps(keys)?;
+    let answer = |req: SetupRequest| match req {
+        SetupRequest::Status => SetupResponse::Status { online },
+        SetupRequest::WifiList => SetupResponse::Networks {
+            list: networks.clone(),
+        },
+        SetupRequest::WifiJoin { .. } => SetupResponse::Refused {
+            why: "wrong password".into(),
+        },
+        SetupRequest::CreateAccount { display, .. } => SetupResponse::Created {
+            account: account_name(&display, |_| false),
+        },
+    };
+    let run = |s: &mut Setup, mut fx: Vec<SetupEffect>, now: u64| {
+        while let Some(e) = fx.pop() {
+            if let SetupEffect::Send(req) = e {
+                fx.extend(s.reply(answer(req), now));
+            }
+        }
+    };
+    let (mut s, fx) = Setup::new();
+    run(&mut s, fx, 0);
+    for step in steps {
+        let fx = match step {
+            SetupStep::Key(k) => s.key(k, KEYS_AT),
+            SetupStep::Click(t) => s.click(t, KEYS_AT),
+        };
+        run(&mut s, fx, KEYS_AT);
+    }
+
+    let err = |e: Box<dyn std::error::Error>| e.to_string();
+    let (w, h) = ((1920.0 * scale) as i32, (1080.0 * scale) as i32);
+    let mut renderer = gpu_renderer().map_err(err)?;
+    let mut event_loop = EventLoop::<MeniscusState>::try_new().map_err(|e| e.to_string())?;
+    let mut display = Display::<MeniscusState>::new().map_err(|e| e.to_string())?;
+    let mut state = MeniscusState::new(
+        &mut event_loop,
+        &mut display,
+        Bindings::new(Modifier::Alt),
+        (w, h),
+        false,
+    )
+    .map_err(err)?;
+    state.set_output_mode((w, h), scale);
+    // The login screen's wallpaper, read on its own thread.
+    state.set_wallpaper(GreeterPaths::system().wallpaper.to_str());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !state.wallpaper.decoded() && Instant::now() < deadline {
+        event_loop
+            .dispatch(Some(Duration::from_millis(5)), &mut state)
+            .map_err(|e| e.to_string())?;
+    }
+    let page = Size::new(1920.0, 1080.0);
+    let elements = state.setup_elements(&mut renderer, &s, page, scale, KEYS_AT + at)?;
+    let gpu = |e: smithay::backend::renderer::gles::GlesError| format!("{e:?}");
+    let mut texture: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, (w, h).into())
+        .map_err(gpu)?;
+    let mut damage = OutputDamageTracker::new((w, h), scale, Transform::Normal);
+    let mut fb = renderer.bind(&mut texture).map_err(gpu)?;
+    let colour = state.page_colour();
+    let result = damage
+        .render_output(&mut renderer, &mut fb, 0, &elements, colour)
+        .map_err(|e| format!("{e:?}"))?;
+    result.sync.wait().map_err(|e| format!("{e:?}"))?;
+    let mapping = renderer
+        .copy_framebuffer(&fb, Rectangle::from_size((w, h).into()), Fourcc::Abgr8888)
+        .map_err(gpu)?;
+    let pixels = renderer.map_texture(&mapping).map_err(gpu)?.to_vec();
+    write_png(out, w as u32, h as u32, &pixels).map_err(err)
 }
 
 /// Run meniscus for real but without a window: apps can connect (and

@@ -4,7 +4,7 @@ use super::flow::Phase;
 use super::{FADE_MS, Greeter, PowerAction, SWELL_MS, Target, WRONG_MS};
 use crate::model::drop::Drop;
 use crate::model::motion::{Ring, ease_in, ease_out};
-use crate::model::{BEAD_SIZE, Point, Size};
+use crate::model::{BEAD_SIZE, Curve, Point, Size};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
@@ -18,6 +18,12 @@ pub enum Shape {
         alpha: f32,
     },
     Ring(Ring),
+    /// A thin thread (the wires' black line), faded by `alpha`: field
+    /// lines and small drawn marks such as the setup screen's eye.
+    Thread {
+        curve: Curve,
+        alpha: f32,
+    },
     Text {
         text: String,
         size: f64,
@@ -28,21 +34,81 @@ pub enum Shape {
     },
 }
 
-const DROP_SIDE: f64 = 300.0;
+pub(crate) const DROP_SIDE: f64 = 300.0;
 const SHAKE_MS: f64 = 450.0;
 const SHAKE_PX: f64 = 14.0;
-const RIPPLE_PX: f64 = 120.0;
-const MAX_BEADS: usize = 16;
+pub(crate) const RIPPLE_PX: f64 = 120.0;
+pub(crate) const MAX_BEADS: usize = 16;
+/// Typed beads' size and spacing.
+pub(crate) const TYPED_BEAD: f64 = 0.8;
+pub(crate) const TYPED_GAP: f64 = 14.0;
 /// Beads of a password being checked are dimmer than ones being typed.
-const SENT_ALPHA: f32 = 0.35;
+pub(crate) const SENT_ALPHA: f32 = 0.35;
 const POWER: [PowerAction; 3] = [
     PowerAction::Sleep,
     PowerAction::Restart,
     PowerAction::ShutDown,
 ];
 
-fn drop_centre(page: Size) -> Point {
+pub(crate) fn drop_centre(page: Size) -> Point {
     Point::new(page.w / 2.0, page.h / 2.0 + 40.0)
+}
+
+/// How far a wrong answer has pushed what shakes, `ms` into the shake.
+pub(crate) fn shake_offset(ms: f64) -> f64 {
+    let t = clamp01(ms / SHAKE_MS);
+    SHAKE_PX * (6.0 * std::f64::consts::PI * t).sin() * (1.0 - t)
+}
+
+/// The power bead for `a`, bottom right.
+pub(crate) fn power_point(a: PowerAction, page: Size) -> Point {
+    let i = POWER.iter().position(|p| *p == a).unwrap_or(0);
+    Point::new(page.w - 36.0 - 28.0 * (2 - i) as f64, page.h - 36.0)
+}
+
+/// The power bead under `p`, if any.
+pub(crate) fn power_hit(p: Point, page: Size) -> Option<PowerAction> {
+    POWER.into_iter().find(|a| {
+        let c = power_point(*a, page);
+        (c.x - p.x).hypot(c.y - p.y) <= BEAD_SIZE
+    })
+}
+
+/// The power row: three beads, the armed one bigger, with the hovered or
+/// armed one's name above it.
+pub(crate) fn power_shapes(
+    hover: Option<PowerAction>,
+    armed: Option<PowerAction>,
+    page: Size,
+    alpha: f32,
+) -> Vec<Shape> {
+    let mut out = Vec::new();
+    for a in POWER {
+        let p = power_point(a, page);
+        out.push(Shape::Bead {
+            at: p,
+            size: if armed == Some(a) { 1.6 } else { 1.0 },
+            alpha,
+        });
+        let label = if armed == Some(a) {
+            Some(armed_name(a))
+        } else if hover == Some(a) {
+            Some(power_name(a))
+        } else {
+            None
+        };
+        if let Some(l) = label {
+            out.push(Shape::Text {
+                text: l.to_string(),
+                size: 14.0,
+                grey: 0.35,
+                centre: Point::new(p.x, p.y - 26.0),
+                outlined: true,
+                alpha,
+            });
+        }
+    }
+    out
 }
 
 fn power_name(a: PowerAction) -> &'static str {
@@ -71,10 +137,7 @@ pub fn target_point(g: &Greeter, t: Target, page: Size) -> Point {
             )
         }
         Target::Session(i) => Point::new(36.0 + 28.0 * i as f64, page.h - 36.0),
-        Target::Power(a) => {
-            let i = POWER.iter().position(|p| *p == a).unwrap_or(0);
-            Point::new(page.w - 36.0 - 28.0 * (2 - i) as f64, page.h - 36.0)
-        }
+        Target::Power(a) => power_point(a, page),
     }
 }
 
@@ -123,8 +186,7 @@ pub fn scene(g: &Greeter, page: Size, now: u64) -> Vec<Shape> {
     if let Some(m) = ms(g.wrong_at)
         && m < WRONG_MS as f64
     {
-        let t = clamp01(m / SHAKE_MS);
-        centre.x += SHAKE_PX * (6.0 * std::f64::consts::PI * t).sin() * (1.0 - t);
+        centre.x += shake_offset(m);
         ring = Some(clamp01(m / WRONG_MS as f64));
     }
     let mut drop = Drop::new(centre, Size::new(side, side));
@@ -199,8 +261,11 @@ pub fn scene(g: &Greeter, page: Size, now: u64) -> Vec<Shape> {
     if g.flow.shown_text().is_none() {
         for i in 0..n {
             out.push(Shape::Bead {
-                at: Point::new(c.x + (i as f64 - (n as f64 - 1.0) / 2.0) * 14.0, field.y),
-                size: 0.8,
+                at: Point::new(
+                    c.x + (i as f64 - (n as f64 - 1.0) / 2.0) * TYPED_GAP,
+                    field.y,
+                ),
+                size: TYPED_BEAD,
                 alpha,
             });
         }
@@ -287,24 +352,11 @@ pub fn scene(g: &Greeter, page: Size, now: u64) -> Vec<Shape> {
         .armed
         .filter(|(_, t)| now.saturating_sub(*t) < super::ARM_MS)
         .map(|(a, _)| a);
-    for a in POWER {
-        bead(
-            &mut out,
-            Target::Power(a),
-            if armed == Some(a) { 1.6 } else { 1.0 },
-        );
-        let label = if armed == Some(a) {
-            Some(armed_name(a))
-        } else if g.hover == Some(Target::Power(a)) {
-            Some(power_name(a))
-        } else {
-            None
-        };
-        if let Some(l) = label {
-            let p = target_point(g, Target::Power(a), page);
-            name(&mut out, l, 14.0, 0.35, Point::new(p.x, p.y - 26.0), true);
-        }
-    }
+    let hover = match g.hover {
+        Some(Target::Power(a)) => Some(a),
+        _ => None,
+    };
+    out.extend(power_shapes(hover, armed, page, rest_alpha));
     out
 }
 

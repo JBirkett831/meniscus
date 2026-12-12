@@ -360,15 +360,20 @@ impl DropShaders {
     /// A wire hanging along `curve`, as short pieces so each one only
     /// shades a small box around itself.
     pub fn wire(&self, curve: &Curve, scale: f64) -> Vec<PixelShaderElement> {
+        self.wire_faded(curve, scale, 1.0)
+    }
+
+    /// `wire`, faded by `alpha` (the login screen's threads and marks).
+    pub fn wire_faded(&self, curve: &Curve, scale: f64, alpha: f32) -> Vec<PixelShaderElement> {
         let pieces = (curve.length() / WIRE_PIECE).ceil().clamp(1.0, 256.0) as usize;
         curve
             .pieces(pieces)
             .iter()
-            .map(|piece| self.wire_piece(piece, scale))
+            .map(|piece| self.wire_piece(piece, scale, alpha))
             .collect()
     }
 
-    fn wire_piece(&self, curve: &Curve, scale: f64) -> PixelShaderElement {
+    fn wire_piece(&self, curve: &Curve, scale: f64, alpha: f32) -> PixelShaderElement {
         let pad = WIRE_WIDTH + 2.0;
         let xs = [curve.from.x, curve.control.x, curve.to.x];
         let ys = [curve.from.y, curve.control.y, curve.to.y];
@@ -384,7 +389,7 @@ impl DropShaders {
                 ((x1 - x0) as i32, (y1 - y0) as i32).into(),
             ),
             None,
-            1.0,
+            alpha,
             vec![
                 Uniform::new("area", ((x1 - x0) as f32, (y1 - y0) as f32)),
                 Uniform::new("p0", local(curve.from)),

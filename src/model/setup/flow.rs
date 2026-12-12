@@ -7,8 +7,11 @@ use std::fmt;
 use super::account::{valid_display, valid_password};
 use super::protocol::{Network, SetupRequest, SetupResponse};
 use crate::model::greeter::flow::{Key, MAX_TYPED, wipe};
+use crate::model::greeter::{ARM_MS, FADE_MS, PowerAction, SWELL_MS};
 
 pub const SHAKE_MS: u64 = 600;
+/// How long a stage takes to rise into view.
+pub const RISE_MS: u64 = 420;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -78,6 +81,10 @@ impl fmt::Debug for SetupEffect {
 pub struct Setup {
     pub stage: Stage,
     pub shake: Option<(ShakeWhat, u64)>,
+    /// The power bead under the pointer, and the one clicked once (and
+    /// when): set by the shell, drawn as on the login screen.
+    pub power_hover: Option<PowerAction>,
+    pub power_armed: Option<(PowerAction, u64)>,
     name: String,
     password: String,
     wifi_password: String,
@@ -91,6 +98,8 @@ impl fmt::Debug for Setup {
         f.debug_struct("Setup")
             .field("stage", &self.stage)
             .field("shake", &self.shake)
+            .field("power_hover", &self.power_hover)
+            .field("power_armed", &self.power_armed)
             .field("name", &self.name)
             .field(
                 "password",
@@ -111,6 +120,8 @@ impl Setup {
         let s = Setup {
             stage: Stage::Waiting,
             shake: None,
+            power_hover: None,
+            power_armed: None,
             name: String::new(),
             password: String::new(),
             wifi_password: String::new(),
@@ -147,8 +158,19 @@ impl Setup {
         self.wifi_password.chars().count()
     }
 
+    /// Something is moving: a shake, a stage rising in, the drop swelling
+    /// away after the account was made, or a power bead waiting for its
+    /// second click.
     pub fn animating(&self, now: u64) -> bool {
-        matches!(self.shake, Some((_, at)) if now.saturating_sub(at) < SHAKE_MS)
+        let within = |at: u64, ms: u64| now.saturating_sub(at) < ms;
+        let stage = match self.stage {
+            Stage::Wifi { .. } | Stage::Name { .. } => RISE_MS,
+            Stage::Created { .. } => SWELL_MS + FADE_MS,
+            Stage::Waiting | Stage::Creating => 0,
+        };
+        matches!(self.shake, Some((_, at)) if within(at, SHAKE_MS))
+            || within(self.since, stage)
+            || self.power_armed.is_some_and(|(_, at)| within(at, ARM_MS))
     }
 
     fn go(&mut self, stage: Stage, now: u64) {
