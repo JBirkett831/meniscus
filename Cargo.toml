@@ -25,7 +25,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fontdue = "0.9.5"
 drm-ffi = "0.9"
-rustix = { version = "1", features = ["net", "process"] }
+rustix = { version = "1", features = ["net", "process", "termios", "stdio"] }
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jiff = "0.2"

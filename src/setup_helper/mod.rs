@@ -12,6 +12,7 @@
 //! tested without root; the real commands are in [`system`].
 
 pub mod system;
+pub mod text;
 
 use std::{
     io::{self, Read, Write},

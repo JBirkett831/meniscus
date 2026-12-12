@@ -18,8 +18,8 @@ use std::{
 };
 
 use meniscus::{
-    model::setup::protocol::{SetupResponse, encode_response},
-    setup_helper::{System, activation_fd, serve, system::RealSystem, timezone_poll},
+    model::setup::protocol::{SOCKET, SetupResponse, encode_response},
+    setup_helper::{System, activation_fd, serve, system::RealSystem, text, timezone_poll},
 };
 use rustix::net::{AddressFamily, SocketType, sockopt};
 
@@ -37,12 +37,50 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.as_slice() {
         [] => run_service(),
-        _ => {
-            eprintln!("safyre-setup-helper: takes no arguments");
-            2
-        }
+        [mode, rest @ ..] if mode == "--people" => match option(rest, "--passwd") {
+            Some(passwd) => people(passwd.unwrap_or("/etc/passwd")),
+            None => usage(),
+        },
+        [mode, rest @ ..] if mode == "--text" => match option(rest, "--socket") {
+            Some(socket) => text(socket.unwrap_or(SOCKET)),
+            None => usage(),
+        },
+        _ => usage(),
     };
     std::process::exit(code);
+}
+
+fn usage() -> i32 {
+    eprintln!("safyre-setup-helper: takes no arguments, or --people, or --text");
+    2
+}
+
+/// `[]` is `Some(None)`, `[flag, value]` is `Some(Some(value))`, anything else `None`.
+fn option<'a>(rest: &'a [String], flag: &str) -> Option<Option<&'a str>> {
+    match rest {
+        [] => Some(None),
+        [f, v] if f == flag => Some(Some(v.as_str())),
+        _ => None,
+    }
+}
+
+/// `--people`: print how many people accounts there are. Anything that goes
+/// wrong is a non-zero exit, so the login wrapper never mistakes it for zero.
+fn people(passwd: &str) -> i32 {
+    match text::people(passwd, "/etc/login.defs", &mut std::io::stdout()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("safyre-setup-helper: {passwd}: {e}");
+            1
+        }
+    }
+}
+
+/// `--text`: ask for the first account on the terminal (runs as greetd).
+fn text(socket: &str) -> i32 {
+    text::run_text(&mut text::Keyboard, &mut std::io::stdout(), &mut || {
+        text::connect(socket)
+    })
 }
 
 /// Take the listening socket systemd passed as fd 3.
