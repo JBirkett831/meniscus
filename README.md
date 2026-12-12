@@ -104,6 +104,15 @@ and remembers the last user and session in
 `$GREETD_SOCK` and tells the wrapper `ready` and then `started` through
 `--ready PATH`. If it fails in any way the wrapper starts ReGreet instead.
 
+First start: when the login screen finds no people accounts it shows
+setup instead: Wi-Fi (only when offline), then a name and password, then
+straight into the desktop. A small root helper, `safyre-setup-helper`
+(`/usr/libexec`, socket-activated at `/run/safyre/setup.sock`, serving only
+the greetd user and only while no people accounts exist), creates the
+account, joins Wi-Fi and sets the time zone once. With no layout set, the
+keyboard follows the system layout
+(`/etc/X11/xorg.conf.d/00-keyboard.conf`).
+
 To always use ReGreet: `sudo touch /etc/safyre/greeter-use-regreet`
 (remove the file to go back).
 
