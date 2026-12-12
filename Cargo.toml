@@ -7,6 +7,14 @@ description = "The drop desktop for Safyre OS: a Wayland compositor"
 repository = "https://github.com/JBirkett831/meniscus"
 publish = false
 
+[[bin]]
+name = "meniscus"
+path = "src/main.rs"
+
+[[bin]]
+name = "safyre-setup-helper"
+path = "src/bin/safyre-setup-helper.rs"
+
 [dependencies]
 smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "backend_drm", "backend_gbm", "backend_udev", "backend_libinput", "backend_session_libseat", "renderer_gl", "wayland_frontend", "desktop"] }
 cgmath = "0.18"
