@@ -285,7 +285,7 @@ impl MeniscusState {
                     me.input.swallowed.insert(raw);
                     return FilterResult::Intercept(Some(KeyOutcome::Wheel(a)));
                 }
-                // Mod+C / Mod+V: copy and paste, like on a Mac.
+                // Mod+C / Mod+V / Mod+A: copy, paste, select all, like on a Mac.
                 if action.is_none()
                     && !mods.shift
                     && bindings.modifier_held(mods)

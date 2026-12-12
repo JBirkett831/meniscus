@@ -60,6 +60,7 @@ pub mod keysym {
     pub const T: u32 = 0x0074;
     pub const C: u32 = 0x0063;
     pub const V: u32 = 0x0076;
+    pub const A: u32 = 0x0061;
     pub const SPACE: u32 = 0x0020;
     pub const COMMA: u32 = 0x002c;
     pub const THREE: u32 = 0x0033;
@@ -89,10 +90,11 @@ pub mod media {
     pub const PREVIOUS: u32 = 0x1008_ff16;
 }
 
-/// Mod+C / Mod+V copy and paste, like on a Mac: the key goes to the app as
-/// Ctrl+C / Ctrl+V. Returns whether the key is one of them.
+/// Mod+C / Mod+V / Mod+A copy, paste and select all, like on a Mac: the key
+/// goes to the app as Ctrl+C / Ctrl+V / Ctrl+A. Returns whether the key is
+/// one of them.
 pub fn is_clipboard_key(keysym: u32) -> bool {
-    matches!(keysym, keysym::C | keysym::V)
+    matches!(keysym, keysym::C | keysym::V | keysym::A)
 }
 
 /// Gadgets: apps whose drops are always round and never wired.
@@ -354,6 +356,7 @@ impl Bindings {
             .collect();
         out.push((format!("{m}+C"), "Copy"));
         out.push((format!("{m}+V"), "Paste"));
+        out.push((format!("{m}+A"), "Select all"));
         out.extend(OTHER_KEYS.iter().map(|(k, w)| (k.to_string(), *w)));
         out
     }
@@ -396,6 +399,7 @@ mod tests {
     fn clipboard_keys() {
         assert!(is_clipboard_key(keysym::C));
         assert!(is_clipboard_key(keysym::V));
+        assert!(is_clipboard_key(keysym::A));
         assert!(!is_clipboard_key(keysym::Q));
         assert!(is_terminal("kitty"));
         assert!(is_terminal("safyre-terminal"));
@@ -424,6 +428,7 @@ mod tests {
         let b = Bindings::new(Modifier::Super);
         assert_eq!(b.action(SUPER, keysym::C), None);
         assert_eq!(b.action(SUPER, keysym::V), None);
+        assert_eq!(b.action(SUPER, keysym::A), None);
     }
 
     #[test]
