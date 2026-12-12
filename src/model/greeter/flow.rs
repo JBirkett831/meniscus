@@ -69,12 +69,12 @@ impl std::fmt::Debug for Flow {
 }
 
 /// Overwrites a secret with zeros (safe code) and empties it.
-fn wipe(s: &mut String) {
+pub(crate) fn wipe(s: &mut String) {
     let mut bytes = std::mem::take(s).into_bytes();
     bytes.fill(0);
 }
 
-fn wipe_opt(s: &mut Option<String>) {
+pub(crate) fn wipe_opt(s: &mut Option<String>) {
     if let Some(mut s) = s.take() {
         wipe(&mut s);
     }
