@@ -59,6 +59,7 @@ impl Setup {
             regreet_state: self.dir.join("regreet.toml"),
             config: self.dir.join("greeter.toml"),
             wallpaper: self.dir.join("wallpaper.png"),
+            setup_socket: self.dir.join("setup.sock"),
         }
     }
 

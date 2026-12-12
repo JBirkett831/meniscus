@@ -58,6 +58,7 @@ fn setup(name: &str) -> (PathBuf, GreeterOptions) {
             regreet_state: dir.join("regreet.toml"),
             config: dir.join("greeter.toml"),
             wallpaper: dir.join("wallpaper.png"),
+            setup_socket: dir.join("setup.sock"),
         },
         greetd_sock: fake.path,
         ready: None,

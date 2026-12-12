@@ -8,6 +8,7 @@ mod draw;
 pub mod ipc;
 pub mod lock;
 pub mod pam;
+pub mod setup;
 
 use std::{
     fs::File,
@@ -49,6 +50,8 @@ pub struct GreeterPaths {
     pub config: PathBuf,
     /// The wallpaper when `config` names none.
     pub wallpaper: PathBuf,
+    /// `safyre-setup-helper`'s socket, for first-start setup.
+    pub setup_socket: PathBuf,
 }
 
 impl GreeterPaths {
@@ -61,6 +64,7 @@ impl GreeterPaths {
             regreet_state: "/var/lib/regreet/state.toml".into(),
             config: "/etc/safyre/greeter.toml".into(),
             wallpaper: "/usr/share/safyre/wallpaper.png".into(),
+            setup_socket: crate::model::setup::protocol::SOCKET.into(),
         }
     }
 }
@@ -87,7 +91,15 @@ pub struct GreeterOptions {
 
 /// The login screen while meniscus is one.
 pub struct GreeterMode {
+    /// The login screen. While `setup` is on, a stand-in with nobody to
+    /// log in (see `Greeter::for_setup`), holding the sessions for the first
+    /// login.
     pub greeter: Greeter,
+    /// First-start setup, shown instead of the login screen while the
+    /// computer has no people yet.
+    pub setup: Option<setup::SetupMode>,
+    /// Where users are read from (again, once setup has made one).
+    paths: GreeterPaths,
     /// What was remembered at start (saved over with the choice made here).
     remembered: Remembered,
     state_path: PathBuf,
@@ -144,6 +156,12 @@ impl GreeterMode {
 
 fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
+}
+
+/// The people who can log in.
+fn read_users(p: &GreeterPaths) -> Vec<users::User> {
+    let range = users::login_range(&read(&p.login_defs).unwrap_or_default());
+    users::parse_passwd(&read(&p.passwd).unwrap_or_default(), range)
 }
 
 /// The program a desktop file's `TryExec` names, if any.
@@ -258,12 +276,12 @@ fn run_power(a: PowerAction) {
 }
 
 impl MeniscusState {
-    /// Become the login screen. Fails when there is nobody (or nothing) to
-    /// log in to; the wrapper then falls back to ReGreet.
+    /// Become the login screen, or first-start setup when there are no
+    /// people yet. Fails when there is no session to log in to; the wrapper
+    /// then falls back to ReGreet.
     pub fn start_greeter(&mut self, o: GreeterOptions) -> Result<(), String> {
         let p = &o.paths;
-        let range = users::login_range(&read(&p.login_defs).unwrap_or_default());
-        let users = users::parse_passwd(&read(&p.passwd).unwrap_or_default(), range);
+        let users = read_users(p);
         let sessions = load_sessions(&p.session_dirs);
         let remembered = match read(&p.state) {
             Some(text) => memory::parse_state(&text),
@@ -276,8 +294,13 @@ impl MeniscusState {
             sessions = sessions.len(),
             "greeter mode"
         );
-        let mut greeter = Greeter::new(users, sessions, &remembered)
-            .ok_or("no users or sessions to log in to")?;
+        let setup = setup::enters_setup(&users, &sessions, false);
+        let mut greeter = if setup {
+            tracing::info!("nobody to log in yet: first-start setup");
+            Greeter::for_setup(sessions)
+        } else {
+            Greeter::new(users, sessions, &remembered).ok_or("no users or sessions to log in to")?
+        };
         greeter.clock = clock_at(&jiff::Zoned::now());
 
         let (replies, from_worker) = channel::channel();
@@ -309,8 +332,16 @@ impl MeniscusState {
                 .inspect_err(|err| tracing::warn!(%err, path = %path.display(), "no ready file"))
                 .ok()
         });
+        let (setup, first_effects) = if setup {
+            let (mode, fx) = self.start_setup(p)?;
+            (Some(mode), fx)
+        } else {
+            (None, Vec::new())
+        };
         self.greeter = Some(GreeterMode {
             greeter,
+            setup,
+            paths: o.paths.clone(),
             remembered,
             state_path: p.state.clone(),
             default_wallpaper: p.wallpaper.clone(),
@@ -329,6 +360,7 @@ impl MeniscusState {
         let wallpaper = self.greeter_wallpaper(self.settings.look.wallpaper.as_deref());
         self.set_wallpaper(wallpaper.as_deref());
         self.needs_redraw = true;
+        self.setup_effects(first_effects);
         Ok(())
     }
 
@@ -424,6 +456,9 @@ impl MeniscusState {
         let Some(g) = self.greeter.as_mut() else {
             return;
         };
+        if g.setup.is_some() {
+            return self.setup_key(k, now);
+        }
         let fx = g.greeter.key(k, now);
         self.greeter_effects(fx);
     }
@@ -442,7 +477,10 @@ impl MeniscusState {
         let (origin, page) = self.greeter_page();
         let local = crate::model::Point::new(pos.x - origin.x, pos.y - origin.y);
         if let Some(g) = self.greeter.as_mut() {
-            g.greeter.hover = look::hit(&g.greeter, local, page);
+            match g.setup.as_mut() {
+                Some(s) => s.setup.power_hover = crate::model::setup::look::power_hit(local, page),
+                None => g.greeter.hover = look::hit(&g.greeter, local, page),
+            }
         }
         self.needs_redraw = true;
     }
@@ -455,6 +493,9 @@ impl MeniscusState {
         let Some(g) = self.greeter.as_mut() else {
             return;
         };
+        if g.setup.is_some() {
+            return self.setup_click(local, page, now);
+        }
         let Some(target) = look::hit(&g.greeter, local, page) else {
             return;
         };
@@ -483,7 +524,7 @@ impl MeniscusState {
         }
     }
 
-    fn greeter_effects(&mut self, fx: Vec<Effect>) {
+    pub(crate) fn greeter_effects(&mut self, fx: Vec<Effect>) {
         self.needs_redraw = true;
         for e in fx {
             let Some(g) = self.greeter.as_mut() else {

@@ -85,6 +85,7 @@ pub const SCENES: &[&str] = &[
     "setup-shake",
     "setup-wifi",
     "setup-join",
+    "setup-live",
 ];
 
 /// What links a scene's windows: wires between them (by index into the
@@ -469,7 +470,10 @@ fn login_scene(
         render_setup(keys, online, networks, out, scale, at).map_err(Into::into)
     };
     Some(match name {
-        "login" => render_login(out, scale),
+        "login" => render_login(out, scale, ONE_PERSON),
+        // The real login screen on a machine with nobody yet and no setup
+        // helper running: it shows setup (the name drop) instead.
+        "setup-live" => render_login(out, scale, NOBODY),
         "setup-name" => setup("", true, vec![]),
         "setup-typed" => setup("Ada Lovelace\nhunter2", true, vec![]),
         // An empty password: the password field shakes (`--at` ms in).
@@ -480,16 +484,16 @@ fn login_scene(
     })
 }
 
-/// The login screen as the owner sees it on a fresh machine: one person,
-/// the Safyre session, nothing typed. No greetd here: the drawing doesn't
-/// need one.
-fn render_login(out: &Path, scale: f64) -> Result<(), Box<dyn std::error::Error>> {
+const ONE_PERSON: &str = "safyre:x:1000:1000:Safyre:/home/safyre:/bin/bash\n";
+const NOBODY: &str = "root:x:0:0:root:/root:/bin/bash\n";
+
+/// The login screen as the owner sees it on a fresh machine: `passwd`'s
+/// people, the Safyre session, nothing typed. No greetd here: the drawing
+/// doesn't need one.
+fn render_login(out: &Path, scale: f64, passwd: &str) -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::env::temp_dir().join(format!("meniscus-login-scene-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sessions"))?;
-    std::fs::write(
-        dir.join("passwd"),
-        "safyre:x:1000:1000:Safyre:/home/safyre:/bin/bash\n",
-    )?;
+    std::fs::write(dir.join("passwd"), passwd)?;
     std::fs::write(dir.join("login.defs"), "UID_MIN 1000\nUID_MAX 60000\n")?;
     std::fs::write(
         dir.join("sessions/safyre.desktop"),
@@ -504,6 +508,7 @@ fn render_login(out: &Path, scale: f64) -> Result<(), Box<dyn std::error::Error>
             regreet_state: dir.join("regreet.toml"),
             config: dir.join("greeter.toml"),
             wallpaper: GreeterPaths::system().wallpaper,
+            setup_socket: dir.join("no-setup-helper"),
         },
         greetd_sock: dir.join("no-greetd"),
         ready: None,
@@ -679,9 +684,18 @@ pub fn render_greeter(
     state.set_output_mode((w, h), scale);
     state.start_greeter(o)?;
     greeter_keys(&mut state, keys);
-    // The wallpaper is read on its own thread.
+    // The wallpaper is read on its own thread, and setup (if it shows)
+    // waits for its helper, then rises in.
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !state.wallpaper.decoded() && Instant::now() < deadline {
+    let settled = |state: &MeniscusState| {
+        let setup_waiting = state
+            .greeter
+            .as_ref()
+            .and_then(|g| g.setup.as_ref())
+            .is_some_and(|s| s.setup.stage == crate::model::setup::flow::Stage::Waiting);
+        state.wallpaper.decoded() && !setup_waiting && !state.is_animating()
+    };
+    while !settled(&state) && Instant::now() < deadline {
         event_loop.dispatch(Some(Duration::from_millis(5)), &mut state)?;
     }
     let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
@@ -955,4 +969,18 @@ pub fn live(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         state.greeter_result()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The `setup-live` scene without building the binary:
+    /// `MENISCUS_SHOT=out.png cargo test --lib setup_live_picture -- --ignored`
+    #[test]
+    #[ignore = "needs a GPU; writes a picture"]
+    fn setup_live_picture() {
+        let out = std::env::var_os("MENISCUS_SHOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("meniscus-setup-live.png"));
+        super::screenshot("setup-live", 1.0, 0, &out).unwrap();
+    }
 }

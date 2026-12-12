@@ -17,7 +17,7 @@ const DROP_GREY: f32 = 0.98;
 
 impl MeniscusState {
     /// Everything on the first monitor (`page` big) while meniscus is the
-    /// login screen, topmost first: the pointer, the scene's shapes (top
+    /// login screen (or first-start setup), topmost first: the pointer, the scene's shapes (top
     /// one first), then the wallpaper.
     pub(crate) fn greeter_elements(
         &mut self,
@@ -34,7 +34,10 @@ impl MeniscusState {
         let mut out = self.cursor_elements(renderer, scale, origin);
         let now = self.motion_now();
         let shapes = match &self.greeter {
-            Some(g) => crate::model::greeter::look::scene(&g.greeter, page, now),
+            Some(g) => match &g.setup {
+                Some(s) => crate::model::setup::look::scene(&s.setup, page, now),
+                None => crate::model::greeter::look::scene(&g.greeter, page, now),
+            },
             None => Vec::new(),
         };
         out.extend(self.shape_elements(renderer, shaders, page, scale, shapes));

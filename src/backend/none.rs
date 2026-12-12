@@ -69,7 +69,7 @@ pub struct Snapshot {
 /// What a test can see of the login screen (never the typed text itself).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GreeterSnapshot {
-    /// The chosen user's login name and session's id.
+    /// The chosen user's login name (empty while setup shows) and session's id.
     pub user: String,
     pub session: String,
     pub users: Vec<String>,
@@ -86,6 +86,30 @@ pub struct GreeterSnapshot {
     pub settings_file: Option<std::path::PathBuf>,
     /// Helper processes running (the power-key lock included).
     pub helpers: usize,
+    /// First-start setup, while it shows instead of the login screen.
+    pub setup: Option<SetupSnapshot>,
+}
+
+/// What a test can see of first-start setup (never what is typed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetupSnapshot {
+    /// `waiting`, `wifi`, `name`, `creating` or `created`.
+    pub stage: String,
+    /// The drop (or a field of it) is shaking.
+    pub shaking: bool,
+    /// The power bead clicked once.
+    pub power_armed: Option<crate::model::greeter::PowerAction>,
+}
+
+fn setup_stage(s: &crate::model::setup::flow::Stage) -> &'static str {
+    use crate::model::setup::flow::Stage;
+    match s {
+        Stage::Waiting => "waiting",
+        Stage::Wifi { .. } => "wifi",
+        Stage::Name { .. } => "name",
+        Stage::Creating => "creating",
+        Stage::Created { .. } => "created",
+    }
 }
 
 enum Command {
@@ -402,8 +426,21 @@ fn run_command(state: &mut MeniscusState, command: Command) {
                 },
                 settings: state.settings.clone(),
                 greeter: state.greeter.as_ref().map(|g| GreeterSnapshot {
-                    user: g.greeter.users[g.greeter.user].name.clone(),
+                    user: g
+                        .greeter
+                        .users
+                        .get(g.greeter.user)
+                        .map(|u| u.name.clone())
+                        .unwrap_or_default(),
                     session: g.greeter.sessions[g.greeter.session].id.clone(),
+                    setup: g.setup.as_ref().map(|s| SetupSnapshot {
+                        stage: setup_stage(&s.setup.stage).to_string(),
+                        shaking: s.setup.shake.is_some_and(|(_, at)| {
+                            state.motion_now().saturating_sub(at)
+                                < crate::model::setup::flow::SHAKE_MS
+                        }),
+                        power_armed: s.setup.power_armed.map(|(a, _)| a),
+                    }),
                     users: g.greeter.users.iter().map(|u| u.name.clone()).collect(),
                     sessions: g.greeter.sessions.iter().map(|s| s.id.clone()).collect(),
                     typed: g.greeter.flow.typed_len(),

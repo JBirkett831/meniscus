@@ -177,6 +177,9 @@ impl MeniscusState {
         tracing::info!("locked");
         self.greeter = Some(GreeterMode {
             greeter,
+            // The lock screen never shows first-start setup.
+            setup: None,
+            paths: super::GreeterPaths::system(),
             remembered: Default::default(),
             state_path: PathBuf::new(),
             default_wallpaper: super::GreeterPaths::system().wallpaper,

@@ -33,6 +33,24 @@ pub fn power_command(a: PowerAction) -> [&'static str; 2] {
     }
 }
 
+/// A click on power bead `a`: the first click arms it, a second on the same
+/// bead within `ARM_MS` fires it. Shared by the login and setup screens.
+pub fn press_power(
+    armed: &mut Option<(PowerAction, u64)>,
+    a: PowerAction,
+    now: u64,
+) -> Option<Effect> {
+    if let Some((was, at)) = *armed
+        && was == a
+        && now.saturating_sub(at) < ARM_MS
+    {
+        *armed = None;
+        return Some(Effect::Power(a));
+    }
+    *armed = Some((a, now));
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     User(usize),
@@ -119,6 +137,29 @@ impl Greeter {
         Some(g)
     }
 
+    /// The stand-in login screen while first-start setup shows instead:
+    /// nobody to log in, only the sessions kept for the first person.
+    /// Nothing may ask it for its user (setup takes the keys and clicks).
+    pub fn for_setup(sessions: Vec<Session>) -> Greeter {
+        Greeter {
+            users: Vec::new(),
+            user: 0,
+            sessions,
+            session: 0,
+            flow: Flow::new(),
+            wrong_at: None,
+            started_at: None,
+            armed: None,
+            hover: None,
+            clock: Clock {
+                time: String::new(),
+                date: String::new(),
+            },
+            locking: false,
+            memory: BTreeMap::new(),
+        }
+    }
+
     /// The lock screen for `user`: the login screen's look and password
     /// conversation, with nothing to choose but the power beads.
     pub fn for_lock(user: User) -> Greeter {
@@ -132,6 +173,31 @@ impl Greeter {
             .expect("one user and one session");
         g.locking = true;
         g
+    }
+
+    /// Log `user` straight in with `password` (just made by first-start
+    /// setup): a login screen with only that user, the password typed and
+    /// Enter pressed. The effects open the greetd session; the password
+    /// then goes as the answer to greetd's prompt and the default session
+    /// (`safyre`) starts, as for any login. `password` is wiped here. `None`
+    /// without sessions.
+    pub fn login_now(
+        user: User,
+        sessions: Vec<Session>,
+        mut password: String,
+    ) -> Option<(Greeter, Vec<Effect>)> {
+        let name = user.name.clone();
+        let Some(mut g) = Greeter::new(vec![user], sessions, &Remembered::default()) else {
+            flow::wipe(&mut password);
+            return None;
+        };
+        // The flow keeps its own copy, typed in as the person would.
+        for c in password.chars() {
+            g.flow.key(Key::Char(c), &name);
+        }
+        flow::wipe(&mut password);
+        let fx = g.flow.key(Key::Enter, &name);
+        Some((g, fx))
     }
 
     /// The remembered session for a user, else `safyre`, else the first.
@@ -173,17 +239,7 @@ impl Greeter {
 
     pub fn choose(&mut self, t: Target, now: u64) -> Vec<Effect> {
         match t {
-            Target::Power(a) => {
-                if let Some((armed, at)) = self.armed
-                    && armed == a
-                    && now.saturating_sub(at) < ARM_MS
-                {
-                    self.armed = None;
-                    return vec![Effect::Power(a)];
-                }
-                self.armed = Some((a, now));
-                vec![]
-            }
+            Target::Power(a) => press_power(&mut self.armed, a, now).into_iter().collect(),
             Target::User(i) => {
                 if i >= self.users.len()
                     || i == self.user
@@ -450,6 +506,49 @@ mod tests {
         );
         assert_eq!(power_command(PowerAction::Sleep), ["systemctl", "suspend"]);
         assert_eq!(power_command(PowerAction::Restart), ["systemctl", "reboot"]);
+    }
+
+    #[test]
+    fn login_now_sends_create_then_answer() {
+        let (mut g, fx) = Greeter::login_now(
+            user("ada"),
+            vec![session("safyre-niri"), session("safyre")],
+            "hunter2".into(),
+        )
+        .expect("a greeter");
+        assert_eq!(g.users, vec![user("ada")]);
+        assert_eq!(g.sessions[g.session].id, "safyre");
+        assert!(!g.locking);
+        assert_eq!(
+            fx,
+            vec![Effect::Send(Request::CreateSession {
+                username: "ada".into()
+            })]
+        );
+        assert_eq!(g.flow.phase, Phase::Checking);
+        assert_eq!(
+            g.reply(secret("Password:"), 0),
+            vec![Effect::Send(Request::PostAuthMessageResponse {
+                response: Some("hunter2".into())
+            })]
+        );
+        let start = g.reply(Response::Success, 0);
+        assert_eq!(start, vec![Effect::Send(session("safyre").start_request())]);
+        assert_eq!(
+            g.reply(Response::Success, 7),
+            vec![
+                Effect::Started,
+                Effect::Exit {
+                    after_ms: SWELL_MS + FADE_MS,
+                    code: 0
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn login_now_none_without_sessions() {
+        assert!(Greeter::login_now(user("ada"), vec![], "hunter2".into()).is_none());
     }
 
     #[test]
