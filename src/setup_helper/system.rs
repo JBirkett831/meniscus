@@ -1,8 +1,14 @@
 //! The real commands behind [`System`]: every one runs with an argument
 //! list (never a shell), in the C locale, and every secret goes over stdin.
 //!
+//! - NetworkManager may still be starting at the earliest boot: before the
+//!   first online check or network list of the process, `nm-online -s -q -t
+//!   15` waits (at most 15 s) for its startup to finish. Its answer is
+//!   ignored; this happens once per process.
 //! - Online: `nmcli -t -f CONNECTIVITY general` says `full`.
 //! - Networks: `nmcli -t -f SSID,SECURITY,SIGNAL device wifi list --rescan yes`.
+//!   An empty list (or a failure) is tried again, up to 3 times in all, 3 s
+//!   apart: the Wi-Fi device may not be up yet.
 //! - Joining an open network: `nmcli --wait 20 device wifi connect <ssid>`.
 //! - Joining a secured network: `nmcli --ask` needs a terminal, so the
 //!   password can't go that way, and it must never be in argv (any local
@@ -10,7 +16,8 @@
 //!   1. `nmcli connection add type wifi con-name <ssid> ssid <ssid>
 //!      wifi-sec.key-mgmt wpa-psk wifi-sec.psk-flags 0` makes the network
 //!      without its password (flags 0: NetworkManager keeps the password
-//!      once given);
+//!      once given). A network the last list showed as WPA3 without WPA2
+//!      gets `wifi-sec.key-mgmt sae` instead;
 //!   2. `nmcli --wait 20 connection up uuid <uuid> passwd-file /dev/stdin`
 //!      with `802-11-wireless-security.psk:<password>` on stdin;
 //!   3. if that fails, `nmcli connection delete uuid <uuid>` so no
@@ -26,12 +33,15 @@
 //!   (its JSON `time_zone`), `timedatectl set-timezone <tz>`.
 
 use std::{
+    collections::HashSet,
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::{Mutex, Once},
+    time::Duration,
 };
 
-use super::{System, check_ssid, valid_tz};
+use super::{System, check_ssid, valid_tz, wipe_bytes};
 use crate::model::{
     greeter::users::{User, login_range, parse_passwd},
     setup::protocol::Network,
@@ -39,6 +49,9 @@ use crate::model::{
 
 /// The location service (Fedora's own, the one Anaconda uses).
 pub const GEOIP: &str = "https://geoip.fedoraproject.org/city";
+/// Network list tries in all, and the wait between two of them.
+const WIFI_TRIES: u32 = 3;
+const WIFI_RETRY_EVERY: Duration = Duration::from_secs(3);
 
 /// Runs a program. Tests replace it so nothing real runs.
 pub trait Run: Send + Sync {
@@ -97,10 +110,8 @@ fn secret_line(prefix: &str, secret: &str) -> Vec<u8> {
     line
 }
 
-fn wipe_bytes(mut b: Vec<u8>) {
-    b.fill(0);
-    std::hint::black_box(&b);
-}
+/// Waits; tests replace it so nothing really sleeps.
+pub type Sleep = Box<dyn Fn(Duration) + Send + Sync>;
 
 /// The computer as it is: files under `etc`/`zoneinfo`, programs through
 /// `run`.
@@ -108,6 +119,11 @@ pub struct RealSystem {
     run: Box<dyn Run>,
     etc: PathBuf,
     zoneinfo: PathBuf,
+    sleep: Sleep,
+    /// `nm-online` has run (once per process, see the module notes).
+    nm_started: Once,
+    /// Names the last network list showed as WPA3 without WPA2.
+    sae: Mutex<HashSet<String>>,
 }
 
 impl Default for RealSystem {
@@ -123,7 +139,32 @@ impl RealSystem {
     }
 
     pub fn with(run: Box<dyn Run>, etc: PathBuf, zoneinfo: PathBuf) -> RealSystem {
-        RealSystem { run, etc, zoneinfo }
+        RealSystem {
+            run,
+            etc,
+            zoneinfo,
+            sleep: Box::new(std::thread::sleep),
+            nm_started: Once::new(),
+            sae: Mutex::default(),
+        }
+    }
+
+    /// Replace how it waits (for tests).
+    pub fn with_sleep(mut self, sleep: Sleep) -> RealSystem {
+        self.sleep = sleep;
+        self
+    }
+
+    /// Wait (at most 15 s) for NetworkManager to finish starting, the first
+    /// time only. Every other caller waits for that first one to finish.
+    fn nm_startup(&self) {
+        self.nm_started.call_once(|| {
+            let _ = self.run.run("nm-online", &["-s", "-q", "-t", "15"], None);
+        });
+    }
+
+    fn sae_names(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.sae.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn read(&self, name: &str) -> std::io::Result<String> {
@@ -140,6 +181,11 @@ impl RealSystem {
     }
 
     fn join_secured(&self, ssid: &str, password: &str) -> Result<(), String> {
+        let key_mgmt = if self.sae_names().contains(ssid) {
+            "sae"
+        } else {
+            "wpa-psk"
+        };
         let added = self.nmcli(&[
             "connection",
             "add",
@@ -150,7 +196,7 @@ impl RealSystem {
             "ssid",
             ssid,
             "wifi-sec.key-mgmt",
-            "wpa-psk",
+            key_mgmt,
             "wifi-sec.psk-flags",
             "0",
         ])?;
@@ -240,6 +286,26 @@ pub fn parse_wifi_list(text: &str) -> Vec<Network> {
     out
 }
 
+/// Names in an `nmcli -t -f SSID,SECURITY,...` list that offer WPA3 but not
+/// WPA2 on any of their entries: those need `sae`, `wpa-psk` can't join them.
+pub fn wpa3_only(text: &str) -> HashSet<String> {
+    let (mut wpa3, mut wpa2) = (HashSet::new(), HashSet::new());
+    for line in text.lines() {
+        let f = fields(line);
+        if f.len() < 2 {
+            continue;
+        }
+        let words: Vec<&str> = f[1].split_whitespace().collect();
+        if words.contains(&"WPA2") {
+            wpa2.insert(f[0].clone());
+        } else if words.contains(&"WPA3") {
+            wpa3.insert(f[0].clone());
+        }
+    }
+    wpa3.retain(|n| !wpa2.contains(n));
+    wpa3
+}
+
 /// The uuid in `nmcli connection add`'s "Connection 'x' (uuid) successfully
 /// added."
 pub fn added_uuid(out: &str) -> Option<String> {
@@ -285,22 +351,40 @@ impl System for RealSystem {
     }
 
     fn online(&self) -> bool {
+        self.nm_startup();
         self.nmcli(&["-t", "-f", "CONNECTIVITY", "general"])
             .is_ok_and(|o| o.trim() == "full")
     }
 
+    /// Tried again while empty or failing (the Wi-Fi device may still be
+    /// coming up), [`WIFI_TRIES`] times in all; then the last answer.
     fn wifi_list(&self) -> Result<Vec<Network>, String> {
-        self.nmcli(&[
-            "-t",
-            "-f",
-            "SSID,SECURITY,SIGNAL",
-            "device",
-            "wifi",
-            "list",
-            "--rescan",
-            "yes",
-        ])
-        .map(|o| parse_wifi_list(&o))
+        self.nm_startup();
+        let mut last = Ok(Vec::new());
+        for n in 0..WIFI_TRIES {
+            if n > 0 {
+                (self.sleep)(WIFI_RETRY_EVERY);
+            }
+            last = self
+                .nmcli(&[
+                    "-t",
+                    "-f",
+                    "SSID,SECURITY,SIGNAL",
+                    "device",
+                    "wifi",
+                    "list",
+                    "--rescan",
+                    "yes",
+                ])
+                .map(|o| {
+                    *self.sae_names() = wpa3_only(&o);
+                    parse_wifi_list(&o)
+                });
+            if last.as_ref().is_ok_and(|l| !l.is_empty()) {
+                break;
+            }
+        }
+        last
     }
 
     fn wifi_join(&self, ssid: &str, password: Option<&str>) -> Result<(), String> {
@@ -381,16 +465,39 @@ mod tests {
 
     const UUID: &str = "0f5c4a1e-8d2b-4c39-9a51-2b7e6d3f1a90";
 
-    fn sys(
+    type Slept = Arc<Mutex<Vec<Duration>>>;
+
+    /// A system whose programs answer with `answer` and whose waits are
+    /// only recorded.
+    fn sys_slept(
         answer: impl Fn(&str, &[&str]) -> Result<String, String> + Send + Sync + 'static,
-    ) -> (RealSystem, Calls) {
+    ) -> (RealSystem, Calls, Slept) {
         let calls: Calls = Arc::default();
+        let slept: Slept = Arc::default();
         let run = FakeRun {
             calls: calls.clone(),
             answer: Box::new(answer),
         };
-        let s = RealSystem::with(Box::new(run), "/nonexistent".into(), "/nonexistent".into());
+        let record = slept.clone();
+        let s = RealSystem::with(Box::new(run), "/nonexistent".into(), "/nonexistent".into())
+            .with_sleep(Box::new(move |d| record.lock().unwrap().push(d)));
+        (s, calls, slept)
+    }
+
+    fn sys(
+        answer: impl Fn(&str, &[&str]) -> Result<String, String> + Send + Sync + 'static,
+    ) -> (RealSystem, Calls) {
+        let (s, calls, _) = sys_slept(answer);
         (s, calls)
+    }
+
+    const LIST: &str = "nmcli -t -f SSID,SECURITY,SIGNAL device wifi list --rescan yes";
+
+    fn add_line(key_mgmt: &str) -> String {
+        format!(
+            "nmcli connection add type wifi con-name home ssid home \
+             wifi-sec.key-mgmt {key_mgmt} wifi-sec.psk-flags 0"
+        )
     }
 
     fn argv(calls: &Calls) -> Vec<String> {
@@ -551,6 +658,7 @@ mod tests {
         assert_eq!(
             argv(&calls),
             vec![
+                "nm-online -s -q -t 15",
                 "nmcli -t -f CONNECTIVITY general",
                 "nmcli -t -f SSID,SECURITY,SIGNAL device wifi list --rescan yes",
                 "curl -fsS --max-time 8 https://geoip.fedoraproject.org/city",
@@ -563,6 +671,97 @@ mod tests {
         let (s, _) = sys(|_, _| Err("nmcli: not running".into()));
         assert!(!s.online());
         assert!(s.timezone_lookup().is_none());
+    }
+
+    #[test]
+    fn network_manager_startup_is_waited_for_once() {
+        let (s, calls) = sys(|p, _| {
+            if p == "nm-online" {
+                Err("nm-online: timed out".into())
+            } else {
+                Ok("full\n".into())
+            }
+        });
+        assert!(s.online(), "nm-online's answer is ignored");
+        assert!(s.online());
+        s.wifi_list().unwrap();
+        let all = argv(&calls);
+        assert_eq!(all[0], "nm-online -s -q -t 15");
+        assert_eq!(all.iter().filter(|c| c.starts_with("nm-online")).count(), 1);
+    }
+
+    #[test]
+    fn empty_network_list_is_tried_again() {
+        let lists = Arc::new(Mutex::new(0));
+        let seen = lists.clone();
+        let (s, calls, slept) = sys_slept(move |p, _| {
+            if p != "nmcli" {
+                return Ok(String::new());
+            }
+            let mut n = seen.lock().unwrap();
+            *n += 1;
+            match *n {
+                1 => Err("nmcli: no Wi-Fi device".into()),
+                2 => Ok(String::new()),
+                _ => Ok("home:WPA2:70\n".into()),
+            }
+        });
+        let list = s.wifi_list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(argv(&calls).iter().filter(|c| *c == LIST).count(), 3);
+        assert_eq!(*slept.lock().unwrap(), vec![WIFI_RETRY_EVERY; 2]);
+        assert!((6..=10).contains(&(WIFI_RETRY_EVERY * (WIFI_TRIES - 1)).as_secs()));
+    }
+
+    #[test]
+    fn network_list_still_empty_after_the_tries_is_empty() {
+        let (s, calls, slept) = sys_slept(|_, _| Ok(String::new()));
+        assert_eq!(s.wifi_list(), Ok(vec![]));
+        assert_eq!(argv(&calls).iter().filter(|c| *c == LIST).count(), 3);
+        assert_eq!(slept.lock().unwrap().len(), 2);
+
+        // A list on the first try: no wait, no second try.
+        let (s, calls, slept) = sys_slept(|_, _| Ok("home:WPA2:70\n".into()));
+        assert_eq!(s.wifi_list().unwrap().len(), 1);
+        assert_eq!(argv(&calls).iter().filter(|c| *c == LIST).count(), 1);
+        assert!(slept.lock().unwrap().is_empty());
+    }
+
+    /// A list with `list`, then join `home` with a password; the `add` call.
+    fn join_after_list(list: &'static str) -> String {
+        let (s, calls) = sys(move |_, a| {
+            Ok(if a.contains(&"list") {
+                list.into()
+            } else if a.contains(&"add") {
+                format!("Connection 'home' ({UUID}) successfully added.\n")
+            } else {
+                String::new()
+            })
+        });
+        s.wifi_list().unwrap();
+        s.wifi_join("home", Some("hunter22")).unwrap();
+        argv(&calls)
+            .into_iter()
+            .find(|c| c.starts_with("nmcli connection add"))
+            .unwrap()
+    }
+
+    #[test]
+    fn wpa3_only_network_is_joined_with_sae() {
+        assert_eq!(join_after_list("home:WPA3:70\n"), add_line("sae"));
+        // WPA2 too (transition mode, on this or another access point): wpa-psk.
+        assert_eq!(join_after_list("home:WPA2 WPA3:70\n"), add_line("wpa-psk"));
+        assert_eq!(
+            join_after_list("home:WPA3:70\nhome:WPA2:40\n"),
+            add_line("wpa-psk")
+        );
+        assert_eq!(join_after_list("home:WPA1 WPA2:70\n"), add_line("wpa-psk"));
+        // Not in the last list: wpa-psk, as before.
+        assert_eq!(join_after_list("cafe:WPA3:70\n"), add_line("wpa-psk"));
+        assert_eq!(
+            wpa3_only("a:WPA3:1\nb\\:c:WPA3:1\nd:WPA2 WPA3:1\ne::1\n"),
+            HashSet::from(["a".to_string(), "b:c".to_string()])
+        );
     }
 
     #[test]

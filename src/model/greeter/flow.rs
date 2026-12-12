@@ -72,6 +72,8 @@ impl std::fmt::Debug for Flow {
 pub(crate) fn wipe(s: &mut String) {
     let mut bytes = std::mem::take(s).into_bytes();
     bytes.fill(0);
+    // Keeps the compiler from dropping the fill as a dead store.
+    std::hint::black_box(&bytes);
 }
 
 pub(crate) fn wipe_opt(s: &mut Option<String>) {

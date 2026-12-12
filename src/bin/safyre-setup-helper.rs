@@ -13,7 +13,7 @@ use std::{
         fd::{FromRawFd, OwnedFd},
         unix::net::UnixListener,
     },
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -29,8 +29,10 @@ const TZ_GIVE_UP: Duration = Duration::from_secs(10 * 60);
 /// How long to let a time-zone lookup finish after the account is made.
 const TZ_GRACE: Duration = Duration::from_secs(10);
 
+/// One line to stderr (the journal). Never panics: a closed or full stderr
+/// must not take the root service down.
 fn log(line: String) {
-    eprintln!("{line}");
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 fn main() {
@@ -51,7 +53,7 @@ fn main() {
 }
 
 fn usage() -> i32 {
-    eprintln!("safyre-setup-helper: takes no arguments, or --people, or --text");
+    log("safyre-setup-helper: takes no arguments, or --people, or --text".into());
     2
 }
 
@@ -84,7 +86,7 @@ fn people(passwd: &str) -> i32 {
     match text::people(passwd, "/etc/login.defs", &mut std::io::stdout()) {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("safyre-setup-helper: {passwd}: {e}");
+            log(format!("safyre-setup-helper: {passwd}: {e}"));
             1
         }
     }
@@ -152,12 +154,16 @@ fn run_service() -> i32 {
     {
         Ok(l) => l,
         Err(why) => {
-            eprintln!("safyre-setup-helper: {why}; it only runs from safyre-setup.socket");
+            log(format!(
+                "safyre-setup-helper: {why}; it only runs from safyre-setup.socket"
+            ));
             return 1;
         }
     };
 
-    let sys = RealSystem::new();
+    // One for the whole process, shared with the time-zone thread, so the
+    // wait for NetworkManager's startup happens once.
+    let sys = Arc::new(RealSystem::new());
     if !sys.people().is_empty() {
         log("someone has an account: setup is done, stopping".into());
         refuse_waiting(&listener);
@@ -169,10 +175,11 @@ fn run_service() -> i32 {
     }
 
     let (tz_done, tz_wait) = mpsc::channel::<()>();
+    let tz_sys = Arc::clone(&sys);
     let spawned = std::thread::Builder::new()
         .name("time zone".into())
         .spawn(move || {
-            timezone_poll(&RealSystem::new(), TZ_EVERY, TZ_GIVE_UP, &mut log);
+            timezone_poll(&*tz_sys, TZ_EVERY, TZ_GIVE_UP, &mut log);
             let _ = tz_done.send(());
         });
     if let Err(e) = spawned {
@@ -197,7 +204,7 @@ fn run_service() -> i32 {
             }
         };
         log(format!("connection from uid {peer}"));
-        let ended = serve(&sys, &mut stream, peer, greetd, &mut log);
+        let ended = serve(&*sys, &mut stream, peer, greetd, &mut log);
         drop(stream);
         log(format!("connection ended: {ended:?}"));
         if !sys.people().is_empty() {

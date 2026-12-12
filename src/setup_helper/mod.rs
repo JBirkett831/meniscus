@@ -322,7 +322,8 @@ impl Drop for Lines {
     }
 }
 
-fn wipe_bytes(mut b: Vec<u8>) {
+/// Zero a byte buffer that held a secret, then drop it.
+pub(crate) fn wipe_bytes(mut b: Vec<u8>) {
     b.fill(0);
     std::hint::black_box(&b);
 }
