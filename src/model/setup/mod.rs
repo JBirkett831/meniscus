@@ -2,5 +2,6 @@
 //! has no people yet. Plain Rust, no Smithay.
 
 pub mod account;
+pub mod protocol;
 
 pub use account::{RESERVED, account_name, valid_display, valid_password};
