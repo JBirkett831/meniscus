@@ -105,6 +105,9 @@ pub fn account_name(display: &str, taken: impl Fn(&str) -> bool) -> String {
         }
     }
     base.retain(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    base = base
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .to_string();
     base.truncate(MAX_LEN);
     if base.is_empty() {
         base = "user".into();
@@ -113,7 +116,11 @@ pub fn account_name(display: &str, taken: impl Fn(&str) -> bool) -> String {
         return base;
     }
     (2u32..)
-        .map(|n| format!("{base}{n}"))
+        .map(|n| {
+            let suffix = n.to_string();
+            let keep = MAX_LEN - suffix.len();
+            format!("{}{suffix}", &base[..base.len().min(keep)])
+        })
         .find(|c| !taken(c))
         .expect("an unbounded range")
 }
@@ -152,7 +159,15 @@ mod tests {
         let long = "a".repeat(40);
         assert_eq!(account_name(&long, |_| false), "a".repeat(32));
         let n = account_name(&long, |n| n.len() == 32 && n.chars().all(|c| c == 'a'));
-        assert_eq!(n, format!("{}2", "a".repeat(32)));
+        assert!(n.len() <= 32);
+        assert_eq!(n, format!("{}2", "a".repeat(31)));
+    }
+
+    #[test]
+    fn names_start_with_a_letter() {
+        assert_eq!(account_name("4 Ana", |_| false), "user");
+        assert_eq!(account_name("4ever", |_| false), "ever");
+        assert!(valid_display("4 Ana"));
     }
 
     #[test]
