@@ -504,6 +504,9 @@ pub fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 .filter(|s| s.dirty && !s.pending && s.connected)
             {
                 let started = Instant::now();
+                if std::env::var_os("MENISCUS_EXP_FULL").is_some() {
+                    screen.output.with_compositor(|c| c.reset_buffer_ages());
+                }
                 let elements = state.render_monitor(renderer, &screen.name, screen.scale);
                 let colour = state.page_colour();
                 let result =
